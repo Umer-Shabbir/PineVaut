@@ -1,0 +1,172 @@
+/* PineVault design tokens — the single source of truth for colour, typography, spacing,
+   radius, elevation and motion. Palette per Screens.md, signed off and transcribed into
+   DESIGN.md §6.2 on 2026-07-27, so the doc and this file now describe the same thing —
+   change both together. Components reference these variables, never raw hex/px (§6.7). */
+
+:root {
+  color-scheme: light;
+
+  /* colour — light */
+  --bg: #f8faf9;
+  --surface: #ffffff;
+  --raised: #f1f4f2;
+  --sunken: #edf0ee;
+  --text: #0f1a15;
+  --text-secondary: #4a5a52;
+  --text-muted: #78877f;
+  --border: #e3e8e5;
+  --border-strong: #cbd3ce;
+  --accent: #0e7350;
+  --accent-hover: #0a5c40;
+  --accent-pressed: #084832;
+  --accent-tint: #e6f2ec;
+  --accent-tint-border: #bfdccd;
+  --success: #0e7350;
+  --success-tint: #e6f2ec;
+  --warning: #9a6410;
+  --warning-tint: #fcf3e4;
+  --danger: #b42318;
+  --danger-tint: #fdecea;
+  --info: #1b5fa8;
+  --info-tint: #e8f0f9;
+
+  /* type */
+  --font-sans: Inter, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  --text-xs: 0.75rem; /* 12px */
+  --text-sm: 0.8125rem; /* 13px */
+  --text-base: 0.875rem; /* 14px */
+  --text-md: 1rem; /* 16px */
+  --text-lg: 1.25rem; /* 20px */
+  --text-xl: 1.5rem; /* 24px */
+  --text-2xl: 1.875rem; /* 30px */
+  --leading-body: 1.55;
+  --leading-heading: 1.2;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+
+  /* space — 4px scale */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-12: 48px;
+  --space-16: 64px;
+
+  /* radius */
+  --radius-control: 8px;
+  --radius-card: 12px;
+  --radius-overlay: 16px;
+  --radius-full: 9999px;
+
+  /* shadow */
+  --shadow-sm: 0 1px 2px rgba(15, 26, 21, 0.06);
+  --shadow-md: 0 4px 12px rgba(15, 26, 21, 0.08), 0 1px 3px rgba(15, 26, 21, 0.06);
+  --shadow-lg: 0 16px 40px rgba(15, 26, 21, 0.14);
+
+  /* focus */
+  --focus-ring: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent), 0 0 0 7px rgba(14, 115, 80, 0.2);
+
+  /* motion */
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --duration-fast: 150ms;
+  --duration-standard: 200ms;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --bg: #0b0f0d;
+  --surface: #121815;
+  --raised: #1a211d;
+  --sunken: #0e1411;
+  --text: #e9efea;
+  --text-secondary: #a8b5ad;
+  --text-muted: #7c8a82;
+  --border: #232c27;
+  --border-strong: #333e37;
+  --accent: #4fc48d;
+  --accent-hover: #6bd3a2;
+  --accent-pressed: #38a873;
+  --accent-tint: #12291f;
+  --accent-tint-border: #1e4433;
+  --success: #4fc48d;
+  --success-tint: #12291f;
+  --warning: #e0a94a;
+  --warning-tint: #2a2113;
+  --danger: #f97066;
+  --danger-tint: #2a1614;
+  --info: #6ba6e8;
+  --info-tint: #12212f;
+
+  --focus-ring: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent), 0 0 0 7px rgba(79, 196, 141, 0.2);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+
+    --bg: #0b0f0d;
+    --surface: #121815;
+    --raised: #1a211d;
+    --sunken: #0e1411;
+    --text: #e9efea;
+    --text-secondary: #a8b5ad;
+    --text-muted: #7c8a82;
+    --border: #232c27;
+    --border-strong: #333e37;
+    --accent: #4fc48d;
+    --accent-hover: #6bd3a2;
+    --accent-pressed: #38a873;
+    --accent-tint: #12291f;
+    --accent-tint-border: #1e4433;
+    --success: #4fc48d;
+    --success-tint: #12291f;
+    --warning: #e0a94a;
+    --warning-tint: #2a2113;
+    --danger: #f97066;
+    --danger-tint: #2a1614;
+    --info: #6ba6e8;
+    --info-tint: #12212f;
+
+    --focus-ring: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent), 0 0 0 7px rgba(79, 196, 141, 0.2);
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  line-height: var(--leading-body);
+  font-feature-settings: 'tnum' 1, 'lnum' 1;
+  font-variant-numeric: tabular-nums lining-nums;
+  -webkit-font-smoothing: antialiased;
+}
+
+#root {
+  min-height: 100%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}

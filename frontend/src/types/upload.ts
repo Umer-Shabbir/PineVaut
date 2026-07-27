@@ -1,0 +1,39 @@
+export type UploadStatus =
+  | 'waiting'
+  | 'uploading'
+  | 'paused'
+  | 'working'
+  | 'finished'
+  | 'failed'
+  | 'refused'
+  /**
+   * Chosen while offline and held in this browser until there is a connection (the PWA phase,
+   * `Architecture.md` §2 "queues uploads"; `lib/offlineUploadQueue.ts`).
+   *
+   * An addition beyond Screens.md, which enumerates the states of Screen 6 and Screen 8 without an
+   * offline one, because offline was a later phase when those were written. Reusing `waiting` was the
+   * alternative and it would have been dishonest: `waiting` means "queued behind another transfer, this
+   * is moving shortly", and this means "nothing will happen until your connection comes back".
+   */
+  | 'queued';
+
+export interface UploadItem {
+  id: string;
+  name: string;
+  sizeBytes: number;
+  status: UploadStatus;
+  /** 0-100. Only meaningful while status is 'uploading'. */
+  progress: number;
+  errorMessage?: string;
+  /** Set only when status is 'refused' — the over-allowance arithmetic. */
+  requiredBytes?: number;
+  remainingBytes?: number;
+  /**
+   * Which limit ran out: the whole allowance the admin set, or the amount the member set aside for
+   * this one space (DESIGN.md §3). They read differently — the second one the member can fix
+   * themselves.
+   */
+  quotaScope?: 'account' | 'space';
+  /** ISO timestamp of the last status change — drives the activity panel's relative time (Screens.md Screen 8). */
+  updatedAt?: string;
+}

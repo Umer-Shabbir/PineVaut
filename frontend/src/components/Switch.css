@@ -1,0 +1,75 @@
+.pv-switch-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.pv-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  cursor: pointer;
+  width: fit-content;
+}
+
+.pv-switch__input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+
+.pv-switch__track {
+  width: 36px;
+  height: 20px;
+  flex-shrink: 0;
+  border-radius: var(--radius-full);
+  background: var(--border-strong);
+  position: relative;
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+
+.pv-switch__knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: var(--radius-full);
+  background: var(--surface);
+  transition: transform var(--duration-fast) var(--ease-standard);
+}
+
+.pv-switch__input:checked ~ .pv-switch__track {
+  background: var(--accent);
+}
+
+.pv-switch__input:checked ~ .pv-switch__track .pv-switch__knob {
+  transform: translateX(16px);
+}
+
+.pv-switch__input:focus-visible ~ .pv-switch__track {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.pv-switch__input:disabled ~ .pv-switch__track {
+  opacity: 0.5;
+}
+
+.pv-switch:has(.pv-switch__input:disabled) {
+  cursor: not-allowed;
+}
+
+.pv-switch__label {
+  font-size: var(--text-base);
+  color: var(--text);
+}
+
+.pv-switch-field__error {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--danger);
+}

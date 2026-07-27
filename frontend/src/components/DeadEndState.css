@@ -1,0 +1,43 @@
+.pv-deadend {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-4);
+  padding: var(--space-6);
+  background: var(--bg);
+  text-align: center;
+}
+
+.pv-deadend__brand {
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+  letter-spacing: -0.01em;
+  color: var(--text-muted);
+  margin-bottom: var(--space-4);
+}
+
+.pv-deadend__icon {
+  color: var(--text-muted);
+}
+
+.pv-deadend--error .pv-deadend__icon {
+  color: var(--danger);
+}
+
+.pv-deadend__title {
+  margin: 0;
+  font-size: var(--text-xl);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-heading);
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+
+.pv-deadend__description {
+  margin: 0 0 var(--space-2);
+  max-width: 360px;
+  font-size: var(--text-base);
+  color: var(--text-secondary);
+}

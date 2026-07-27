@@ -1,0 +1,113 @@
+.pv-topbar {
+  height: 56px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 0 var(--space-4);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.pv-topbar__menu-toggle {
+  display: none;
+  width: 32px;
+  height: 32px;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-control);
+  border: none;
+  background: none;
+  color: var(--text);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.pv-topbar__menu-toggle:hover {
+  background: var(--raised);
+}
+
+.pv-topbar__menu-toggle:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.pv-topbar__breadcrumb {
+  flex: 1;
+  min-width: 0;
+}
+
+.pv-topbar__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-shrink: 0;
+}
+
+.pv-topbar__activity {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-control);
+  border: none;
+  background: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.pv-topbar__activity:hover {
+  background: var(--raised);
+  color: var(--text);
+}
+
+.pv-topbar__activity:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.pv-topbar__activity-badge {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  border-radius: var(--radius-full);
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: var(--weight-semibold);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+.pv-topbar__activity-error {
+  position: absolute;
+  bottom: 2px;
+  right: 2px;
+  width: 9px;
+  height: 9px;
+  border-radius: var(--radius-full);
+  background: var(--danger);
+  border: 2px solid var(--surface);
+}
+
+@media (max-width: 768px) {
+  .pv-topbar {
+    gap: var(--space-2);
+    padding: 0 var(--space-3);
+  }
+
+  .pv-topbar__menu-toggle {
+    display: inline-flex;
+  }
+
+  .pv-topbar__upload {
+    display: none;
+  }
+}

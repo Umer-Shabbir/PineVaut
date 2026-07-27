@@ -1,0 +1,27 @@
+.pv-space-dialog__cap-toggle {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.pv-space-dialog__hint {
+  margin: 0;
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.pv-space-dialog__row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+
+.pv-space-dialog__amount {
+  flex: 1;
+}
+
+.pv-space-dialog__unit {
+  flex: 0 0 100px;
+  width: 100px;
+}

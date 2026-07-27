@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "google_accounts_email_idx" ON "google_accounts" USING btree ("google_email");

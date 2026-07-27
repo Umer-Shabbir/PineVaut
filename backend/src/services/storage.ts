@@ -1,0 +1,570 @@
+// Where a chunk physically goes, and how the pool's books are kept (ARCHITECTURE.md §3 steps 4-5,
+// §4 `chunk_locations`, §7 redundancy).
+//
+// This is the layer between the job runner and src/drive/client.ts: it decrypts the account tokens,
+// picks target Drives, and keeps `google_accounts.used_bytes` honest. The Drive client stays free
+// of database access; this module stays free of Google API calls beyond delegating to it.
+import { and, desc, eq, gte, inArray, ne, notInArray, sql } from 'drizzle-orm';
+import { db } from '@/db';
+import { chunkLocations, chunks, googleAccounts, nodes } from '@/db/schema';
+import { CHUNK_OVERHEAD_BYTES, sealedSizeOf } from '@/lib/chunkCrypto';
+import { openSecret, sealSecret } from '@/lib/crypto';
+import { ConflictError } from '@/lib/errors';
+import * as drive from '@/drive/client';
+import type { DriveSession } from '@/drive/client';
+
+/**
+ * Copies of every chunk, on that many *different* Google accounts — ARCHITECTURE.md §7 phase 1:
+ * "each chunk is written to 2 different `google_accounts` ... sized so we can lose one entire
+ * account and still rebuild". Changing this number is a redundancy decision, so it lives in exactly
+ * one place rather than being spread across the allocator.
+ */
+export const REPLICA_COUNT = 2;
+
+export interface ChunkPlacement {
+  googleAccountId: string;
+  remotePath: string;
+}
+
+/** Loads an account's decrypted tokens. The plaintext never leaves this process (AGENTS.md §2 #3). */
+async function driveSession(accountId: string): Promise<DriveSession> {
+  const [account] = await db.select().from(googleAccounts).where(eq(googleAccounts.id, accountId)).limit(1);
+  if (!account) throw new ConflictError('One of the pooled Drives is no longer available.');
+
+  return {
+    accountId: account.id,
+    refreshToken: openSecret(account.refreshTokenEncrypted),
+    accessToken: account.accessTokenEncrypted ? openSecret(account.accessTokenEncrypted) : null,
+    accessTokenExpiresAt: account.tokenExpiresAt,
+  };
+}
+
+/**
+ * Re-seals a freshly minted access token so the next cold start doesn't have to mint another one.
+ * Fire-and-forget with its rejection handled: the transfer that triggered the refresh is already
+ * succeeding on the new token, and failing it over a cache write would be perverse.
+ */
+function persistRefreshedToken(accountId: string): drive.OnTokensRefreshed {
+  return ({ accessToken, expiresAt }) => {
+    void db
+      .update(googleAccounts)
+      .set({ accessTokenEncrypted: sealSecret(accessToken), tokenExpiresAt: expiresAt })
+      .where(eq(googleAccounts.id, accountId))
+      .catch(() => console.warn('Could not cache a refreshed Google access token; it will be re-minted.'));
+  };
+}
+
+/**
+ * Picks the Drives for one chunk's copies: the ones with the most free space that aren't already
+ * holding this chunk (ARCHITECTURE.md §3 step 4). Two rows for the same account would look like
+ * redundancy while being none, so "different accounts" is the whole point of the exclusion.
+ */
+async function chooseTargets(byteSize: number, excludeAccountIds: string[]): Promise<string[]> {
+  const freeBytes = sql<number>`${googleAccounts.totalBytes} - ${googleAccounts.usedBytes}`;
+
+  const candidates = await db
+    .select({ id: googleAccounts.id })
+    .from(googleAccounts)
+    .where(
+      and(
+        eq(googleAccounts.status, 'active'),
+        gte(freeBytes, byteSize),
+        excludeAccountIds.length > 0 ? notInArray(googleAccounts.id, excludeAccountIds) : undefined,
+      ),
+    )
+    .orderBy(desc(freeBytes))
+    .limit(REPLICA_COUNT);
+
+  return candidates.map((c) => c.id);
+}
+
+/**
+ * Writes every copy of one already-encrypted chunk and returns where they landed. Nothing is
+ * recorded in the database here — the caller commits the whole file's rows at once, so a job that
+ * dies mid-file leaves no half-written chunk map behind.
+ *
+ * Refuses rather than degrading when the pool can't hold {@link REPLICA_COUNT} copies: a file
+ * stored once looks stored but isn't survivable, and silently dropping to one copy would void the
+ * guarantee in ARCHITECTURE.md §7 without anyone noticing (AGENTS.md §12 "fail safe").
+ */
+export async function placeChunk(chunkId: string, blob: Buffer): Promise<ChunkPlacement[]> {
+  const targets = await chooseTargets(blob.length, []);
+  if (targets.length < REPLICA_COUNT) {
+    throw new ConflictError(
+      `This file needs room on ${REPLICA_COUNT} different Drives in the pool and there aren't ${REPLICA_COUNT} with space right now.`,
+    );
+  }
+
+  const placements: ChunkPlacement[] = [];
+  for (const [copyIndex, accountId] of targets.entries()) {
+    const session = await driveSession(accountId);
+    const remotePath = await drive.uploadChunk(
+      session,
+      `${chunkId}-${copyIndex}`,
+      blob,
+      persistRefreshedToken(accountId),
+    );
+    placements.push({ googleAccountId: accountId, remotePath });
+  }
+  return placements;
+}
+
+/** Pulls one copy back, trying each location before giving up — that is what the second copy is for. */
+export async function fetchChunkBlob(locations: ChunkPlacement[]): Promise<Buffer> {
+  let lastError: unknown = null;
+  for (const location of locations) {
+    try {
+      const session = await driveSession(location.googleAccountId);
+      return await drive.downloadChunk(session, location.remotePath, persistRefreshedToken(location.googleAccountId));
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError ?? new ConflictError('This file has no readable copy in the pool.');
+}
+
+export interface StoredChunk {
+  id: string;
+  index: number;
+  sizeBytes: number;
+  nonce: string;
+  checksum: string;
+  placements: ChunkPlacement[];
+  /** Ciphertext length — what the target Drives actually spend, which is what the pool counts. */
+  storedBytes: number;
+}
+
+/**
+ * Commits a finished file's chunk map and charges the pool for it, in one transaction. Per-account
+ * `used_bytes` is incremented by the ciphertext length of each copy so the allocator's idea of free
+ * space matches what is really on those Drives.
+ */
+export async function commitChunks(nodeId: string, stored: StoredChunk[]): Promise<void> {
+  await db.transaction(async (tx) => {
+    for (const chunk of stored) {
+      await tx.insert(chunks).values({
+        id: chunk.id,
+        nodeId,
+        index: chunk.index,
+        sizeBytes: chunk.sizeBytes,
+        nonce: chunk.nonce,
+        checksum: chunk.checksum,
+      });
+      for (const placement of chunk.placements) {
+        await tx.insert(chunkLocations).values({
+          chunkId: chunk.id,
+          googleAccountId: placement.googleAccountId,
+          remotePath: placement.remotePath,
+        });
+        await tx
+          .update(googleAccounts)
+          .set({ usedBytes: sql`${googleAccounts.usedBytes} + ${chunk.storedBytes}` })
+          .where(eq(googleAccounts.id, placement.googleAccountId));
+      }
+    }
+  });
+}
+
+export interface DetachedLocation {
+  googleAccountId: string;
+  remotePath: string;
+  sizeBytes: number;
+}
+
+/**
+ * Everything the given nodes have on Drive, read *before* they are deleted. `chunks` cascades from
+ * `nodes` at the database level, so once the delete runs there is nothing left to tell us which
+ * Drive files to clean up — this has to be captured first.
+ *
+ * `sizeBytes` is the **ciphertext** length, which is what {@link commitChunks} charged the account
+ * and therefore what {@link releaseStoredLocations} has to credit back. `chunks.size_bytes` is the
+ * plaintext length, so the tag has to be added on: returning it raw was a 16-bytes-per-copy upward
+ * drift in the pool's books on every delete.
+ */
+export async function collectStoredLocations(nodeIds: string[]): Promise<DetachedLocation[]> {
+  if (nodeIds.length === 0) return [];
+  const rows = await db
+    .select({
+      googleAccountId: chunkLocations.googleAccountId,
+      remotePath: chunkLocations.remotePath,
+      plaintextBytes: chunks.sizeBytes,
+    })
+    .from(chunkLocations)
+    .innerJoin(chunks, eq(chunks.id, chunkLocations.chunkId))
+    .where(inArray(chunks.nodeId, nodeIds));
+  return rows.map(({ plaintextBytes, ...rest }) => ({ ...rest, sizeBytes: sealedSizeOf(plaintextBytes) }));
+}
+
+/**
+ * The same thing for everything one member owns — what removing them from the household has to clean
+ * up (`src/services/members.ts`).
+ *
+ * Deliberately not `collectStoredLocations(everyNodeIdTheyOwn)`: that would mean reading their whole
+ * tree first and then sending every id back as an `in (…)` list. Joining through `nodes` asks the
+ * question in one round trip, which at Neon's latency (ARCHITECTURE.md §10) is the difference that
+ * matters for a member with a lot of files.
+ */
+export async function collectOwnerStoredLocations(ownerUserId: string): Promise<DetachedLocation[]> {
+  const rows = await db
+    .select({
+      googleAccountId: chunkLocations.googleAccountId,
+      remotePath: chunkLocations.remotePath,
+      plaintextBytes: chunks.sizeBytes,
+    })
+    .from(chunkLocations)
+    .innerJoin(chunks, eq(chunks.id, chunkLocations.chunkId))
+    .innerJoin(nodes, eq(nodes.id, chunks.nodeId))
+    .where(eq(nodes.ownerUserId, ownerUserId));
+  return rows.map(({ plaintextBytes, ...rest }) => ({ ...rest, sizeBytes: sealedSizeOf(plaintextBytes) }));
+}
+
+/**
+ * Removes orphaned copies from Drive and gives the pool its space back. Best-effort per copy: the
+ * member's file is already gone from their tree, and what stays behind is ciphertext whose key was
+ * never written down (src/lib/chunkCrypto.ts), so a stuck delete is a storage leak rather than a
+ * disclosure.
+ */
+export async function releaseStoredLocations(locations: DetachedLocation[]): Promise<void> {
+  for (const location of locations) {
+    try {
+      const session = await driveSession(location.googleAccountId);
+      await drive.deleteChunk(session, location.remotePath, persistRefreshedToken(location.googleAccountId));
+      await db
+        .update(googleAccounts)
+        .set({ usedBytes: sql`greatest(${googleAccounts.usedBytes} - ${location.sizeBytes}, 0)` })
+        .where(eq(googleAccounts.id, location.googleAccountId));
+    } catch {
+      console.warn('Could not remove a stored chunk copy from a pooled Drive; it will be left in place.');
+    }
+  }
+}
+
+/** The chunk map a download walks, in order (ARCHITECTURE.md §3 "Read" step 3). */
+export async function getChunkMap(nodeId: string) {
+  const rows = await db
+    .select({
+      id: chunks.id,
+      index: chunks.index,
+      nonce: chunks.nonce,
+      checksum: chunks.checksum,
+      sizeBytes: chunks.sizeBytes,
+    })
+    .from(chunks)
+    .where(eq(chunks.nodeId, nodeId))
+    .orderBy(chunks.index);
+
+  const locations = await db
+    .select({
+      chunkId: chunkLocations.chunkId,
+      googleAccountId: chunkLocations.googleAccountId,
+      remotePath: chunkLocations.remotePath,
+    })
+    .from(chunkLocations)
+    .innerJoin(chunks, eq(chunks.id, chunkLocations.chunkId))
+    .where(eq(chunks.nodeId, nodeId));
+
+  return rows.map((chunk) => ({
+    ...chunk,
+    locations: locations
+      .filter((l) => l.chunkId === chunk.id)
+      .map((l) => ({ googleAccountId: l.googleAccountId, remotePath: l.remotePath })),
+  }));
+}
+
+/**
+ * Undoes the Drive writes of an upload that failed partway. `sizeBytes: 0` is deliberate — a failed
+ * job never reached {@link commitChunks}, so nothing was ever charged to `used_bytes` and there is
+ * nothing to credit back; only the Drive files need removing.
+ */
+export async function rollbackPlacements(placements: ChunkPlacement[]): Promise<void> {
+  await releaseStoredLocations(placements.map((p) => ({ ...p, sizeBytes: 0 })));
+}
+
+// ── Taking an account back out of the pool (ARCHITECTURE.md §7 "rebuild") ────
+
+export interface AccountLoad {
+  /** Chunk copies physically on this account. */
+  copies: number;
+  /** Distinct files with at least one copy here — Screen 12 states this figure to the admin. */
+  files: number;
+  /**
+   * What the pool must find room for elsewhere before this account can leave, in ciphertext bytes.
+   *
+   * Deliberately *not* `google_accounts.used_bytes`: that column starts at whatever Drive's
+   * `about.get` reported when the account was linked (ARCHITECTURE.md §4), so it includes the
+   * owner's own photos and documents — none of which PineVault has to rebuild anywhere. Only what
+   * we put there counts, which is exactly what `chunk_locations` records.
+   */
+  storedBytes: number;
+}
+
+/** What PineVault is actually keeping on one pooled Drive (ARCHITECTURE.md §4 `chunk_locations`). */
+export async function measureAccountLoad(accountId: string): Promise<AccountLoad> {
+  const [row] = await db
+    .select({
+      copies: sql<string>`count(*)`,
+      files: sql<string>`count(distinct ${chunks.nodeId})`,
+      plaintextBytes: sql<string>`coalesce(sum(${chunks.sizeBytes}), 0)`,
+    })
+    .from(chunkLocations)
+    .innerJoin(chunks, eq(chunks.id, chunkLocations.chunkId))
+    .where(eq(chunkLocations.googleAccountId, accountId));
+
+  const copies = Number(row?.copies ?? 0);
+  return {
+    copies,
+    files: Number(row?.files ?? 0),
+    storedBytes: Number(row?.plaintextBytes ?? 0) + copies * CHUNK_OVERHEAD_BYTES,
+  };
+}
+
+/**
+ * Writes one more copy of a chunk onto a Drive that isn't already holding it, reading the bytes from
+ * whichever existing copy answers first. Returns where it landed, or null when no account in the pool
+ * has room — which is a refusal to report, not an error to throw, because the two callers want to say
+ * different things about it.
+ *
+ * Shared by both of ARCHITECTURE.md §7's re-replication triggers: a departing account (below) and a
+ * chunk that has fallen behind on its own ({@link rebuildUnderReplicatedChunks}).
+ */
+async function addChunkCopy(
+  chunkId: string,
+  holders: ChunkPlacement[],
+): Promise<ChunkPlacement | null> {
+  // Reading through every location means a Drive whose token has already lapsed is no obstacle: any
+  // surviving copy is a perfectly good source (ARCHITECTURE.md §7).
+  const blob = await fetchChunkBlob(holders);
+
+  const [target] = await chooseTargets(
+    blob.length,
+    holders.map((h) => h.googleAccountId),
+  );
+  if (!target) return null;
+
+  const session = await driveSession(target);
+  const remotePath = await drive.uploadChunk(
+    session,
+    `${chunkId}-${holders.length + 1}`,
+    blob,
+    persistRefreshedToken(target),
+  );
+
+  await db.transaction(async (tx) => {
+    await tx.insert(chunkLocations).values({ chunkId, googleAccountId: target, remotePath });
+    await tx
+      .update(googleAccounts)
+      .set({ usedBytes: sql`${googleAccounts.usedBytes} + ${blob.length}` })
+      .where(eq(googleAccounts.id, target));
+  });
+
+  return { googleAccountId: target, remotePath };
+}
+
+/** Everywhere a chunk currently has a copy. */
+async function locationsOf(chunkId: string, excludeAccountId?: string): Promise<ChunkPlacement[]> {
+  return db
+    .select({ googleAccountId: chunkLocations.googleAccountId, remotePath: chunkLocations.remotePath })
+    .from(chunkLocations)
+    .where(
+      excludeAccountId
+        ? and(eq(chunkLocations.chunkId, chunkId), ne(chunkLocations.googleAccountId, excludeAccountId))
+        : eq(chunkLocations.chunkId, chunkId),
+    );
+}
+
+/**
+ * Moves one copy off the outgoing account, having first made sure the chunk it belongs to has
+ * {@link REPLICA_COUNT} copies somewhere else.
+ *
+ * The new copy is written *before* the old one is taken away, never the other way round: a process
+ * that dies in between leaves a chunk with an extra copy, which costs a little space, while the
+ * reverse would leave one with too few — and ARCHITECTURE.md §7's guarantee is the whole point of
+ * the exercise.
+ */
+async function relocateCopy(
+  outgoingAccountId: string,
+  copy: { id: string; chunkId: string; remotePath: string; plaintextBytes: number },
+): Promise<void> {
+  const storedBytes = sealedSizeOf(copy.plaintextBytes);
+  const elsewhere = await locationsOf(copy.chunkId, outgoingAccountId);
+
+  // Already covered — an earlier pass got this far before stopping, so there is nothing to write
+  // and this copy is simply surplus. Skipping the transfer is what makes the job resumable without
+  // over-replicating or double-charging.
+  if (elsewhere.length < REPLICA_COUNT) {
+    const added = await addChunkCopy(copy.chunkId, [
+      { googleAccountId: outgoingAccountId, remotePath: copy.remotePath },
+      ...elsewhere,
+    ]);
+    if (!added) {
+      throw new ConflictError(
+        'No other Drive in the pool has room for a copy of this file, so this account cannot leave yet.',
+      );
+    }
+  }
+
+  // Take the outgoing copy off that Drive and credit the account back, then forget the row. Doing
+  // the row last means a crash here leaves a location pointing at a blob that's already gone, which
+  // the next pass heals: the chunk is covered by then, so it takes this branch and just retries the
+  // (harmless) delete.
+  await releaseStoredLocations([
+    { googleAccountId: outgoingAccountId, remotePath: copy.remotePath, sizeBytes: storedBytes },
+  ]);
+  await db.delete(chunkLocations).where(eq(chunkLocations.id, copy.id));
+}
+
+/**
+ * One pass of emptying an account so it can leave the pool: re-replicates what it holds onto other
+ * Drives, a batch at a time, and reports how many copies are still on it. This is ARCHITECTURE.md
+ * §7's rebuild driven by a departure rather than by a loss.
+ *
+ * Batched because the free tier gives this process 512 MB and one 8 MiB chunk plus its ciphertext is
+ * in memory at a time (ARCHITECTURE.md §9); the caller loops until the count reaches zero.
+ */
+export async function evacuateAccountCopies(outgoingAccountId: string, batchSize = 20): Promise<number> {
+  const pending = await db
+    .select({
+      id: chunkLocations.id,
+      chunkId: chunkLocations.chunkId,
+      remotePath: chunkLocations.remotePath,
+      plaintextBytes: chunks.sizeBytes,
+    })
+    .from(chunkLocations)
+    .innerJoin(chunks, eq(chunks.id, chunkLocations.chunkId))
+    .where(eq(chunkLocations.googleAccountId, outgoingAccountId))
+    .limit(batchSize);
+
+  for (const copy of pending) {
+    await relocateCopy(outgoingAccountId, copy);
+  }
+
+  const [remaining] = await db
+    .select({ copies: sql<string>`count(*)` })
+    .from(chunkLocations)
+    .where(eq(chunkLocations.googleAccountId, outgoingAccountId));
+
+  return Number(remaining?.copies ?? 0);
+}
+
+// ── Rebuilding what fell behind (ARCHITECTURE.md §7 "loss") ─────────────────
+
+export interface UnderReplicatedChunk {
+  chunkId: string;
+  nodeId: string;
+  copies: number;
+}
+
+/**
+ * Chunks with fewer than {@link REPLICA_COUNT} copies — ARCHITECTURE.md §7's rebuild query, and the
+ * count behind Screen 9's "files that currently exist in only one copy".
+ *
+ * A `left join` rather than an inner one, and counting locations rather than rows, so a chunk that has
+ * lost *every* copy still shows up. Those are the ones that matter most and the ones an inner join
+ * would silently hide.
+ */
+export async function findUnderReplicatedChunks(limit = 50): Promise<UnderReplicatedChunk[]> {
+  const rows = await db
+    .select({
+      chunkId: chunks.id,
+      nodeId: chunks.nodeId,
+      copies: sql<string>`count(${chunkLocations.id})`,
+    })
+    .from(chunks)
+    .leftJoin(chunkLocations, eq(chunkLocations.chunkId, chunks.id))
+    .groupBy(chunks.id, chunks.nodeId)
+    .having(sql`count(${chunkLocations.id}) < ${REPLICA_COUNT}`)
+    .limit(limit);
+
+  return rows.map((r) => ({ ...r, copies: Number(r.copies) }));
+}
+
+export interface RedundancyCounts {
+  /** Files with at least one chunk below {@link REPLICA_COUNT} copies — Screen 9's headline figure. */
+  underReplicatedFiles: number;
+  /**
+   * Files with at least one chunk that has no copy left anywhere. A strictly worse condition than the
+   * above and counted separately, because "this file is one Drive away from gone" and "this file is
+   * already gone" are not the same sentence to say to an admin.
+   */
+  unrecoverableFiles: number;
+}
+
+/**
+ * The redundancy state of the whole pool, as file counts rather than chunk counts — an admin thinks in
+ * files, and one thin chunk is enough to put a file at risk (Screens.md Screen 9).
+ *
+ * Chunk rows only ever exist for files that finished uploading: `commitChunks` writes a file's chunks
+ * and their locations in one transaction, so a failed or abandoned upload leaves none behind. That is
+ * why nothing here filters on `nodes.state`.
+ */
+export async function countRedundancyGaps(): Promise<RedundancyCounts> {
+  const perChunk = db
+    .select({
+      nodeId: chunks.nodeId,
+      copies: sql<number>`count(${chunkLocations.id})`.as('copies'),
+    })
+    .from(chunks)
+    .leftJoin(chunkLocations, eq(chunkLocations.chunkId, chunks.id))
+    .groupBy(chunks.id, chunks.nodeId)
+    .as('per_chunk');
+
+  const [row] = await db
+    .select({
+      underReplicatedFiles: sql<string>`count(distinct ${perChunk.nodeId}) filter (where ${perChunk.copies} < ${REPLICA_COUNT})`,
+      unrecoverableFiles: sql<string>`count(distinct ${perChunk.nodeId}) filter (where ${perChunk.copies} = 0)`,
+    })
+    .from(perChunk);
+
+  return {
+    underReplicatedFiles: Number(row?.underReplicatedFiles ?? 0),
+    unrecoverableFiles: Number(row?.unrecoverableFiles ?? 0),
+  };
+}
+
+export interface RebuildReport {
+  /** Chunks that were short and now aren't. */
+  repaired: number;
+  /** Chunks still short because no account had room — the pool needs more space. */
+  noRoom: number;
+  /**
+   * Chunks with no copy left anywhere. Nothing can rebuild these: the bytes are gone, and the only
+   * honest thing to do is report them rather than retry forever.
+   */
+  unrecoverable: number;
+}
+
+/**
+ * Restores the missing copies of whatever has fallen below {@link REPLICA_COUNT} — the *loss* half of
+ * ARCHITECTURE.md §7's re-replication, driven by the scheduled housekeeping ping (§8, §9) rather than
+ * by an admin removing a Drive.
+ *
+ * Never throws for a chunk it simply can't fix. A pool with no room and a chunk with no surviving copy
+ * are both permanent-until-something-changes conditions, and failing the job would only retry them on
+ * a backoff while starving the chunks that *could* be repaired in the same pass.
+ */
+export async function rebuildUnderReplicatedChunks(limit = 50): Promise<RebuildReport> {
+  const report: RebuildReport = { repaired: 0, noRoom: 0, unrecoverable: 0 };
+
+  for (const chunk of await findUnderReplicatedChunks(limit)) {
+    const holders = await locationsOf(chunk.chunkId);
+    if (holders.length === 0) {
+      report.unrecoverable += 1;
+      continue;
+    }
+
+    let short = false;
+    while (holders.length < REPLICA_COUNT) {
+      const added = await addChunkCopy(chunk.chunkId, holders);
+      if (!added) {
+        short = true;
+        break;
+      }
+      holders.push(added);
+    }
+
+    if (short) report.noRoom += 1;
+    else report.repaired += 1;
+  }
+
+  return report;
+}

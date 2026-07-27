@@ -1,0 +1,61 @@
+.pv-dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  padding: var(--space-12) var(--space-6);
+  border: 2px dashed var(--border-strong);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  color: var(--text-muted);
+  cursor: pointer;
+  text-align: center;
+  transition: background-color var(--duration-standard) var(--ease-standard),
+    border-color var(--duration-standard) var(--ease-standard);
+}
+
+.pv-dropzone:hover {
+  border-color: var(--border-strong);
+  background: var(--raised);
+}
+
+.pv-dropzone:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.pv-dropzone--active {
+  border-style: solid;
+  border-color: var(--accent);
+  background: var(--accent-tint);
+  color: var(--accent);
+}
+
+.pv-dropzone__icon {
+  color: inherit;
+}
+
+.pv-dropzone__label {
+  margin: 0;
+  font-size: var(--text-base);
+  color: var(--text-secondary);
+}
+
+.pv-dropzone--active .pv-dropzone__label {
+  color: var(--accent);
+}
+
+.pv-dropzone__browse {
+  color: var(--accent);
+  font-weight: var(--weight-medium);
+  text-decoration: underline;
+}
+
+.pv-dropzone__input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}

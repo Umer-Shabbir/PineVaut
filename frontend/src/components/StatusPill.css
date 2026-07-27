@@ -1,0 +1,46 @@
+.pv-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px var(--space-2);
+  border-radius: var(--radius-full);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  border: 1px solid transparent;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.pv-pill svg {
+  flex-shrink: 0;
+}
+
+.pv-pill--success {
+  background: var(--success-tint);
+  color: var(--success);
+  border-color: var(--success);
+}
+
+.pv-pill--warning {
+  background: var(--warning-tint);
+  color: var(--warning);
+  border-color: var(--warning);
+}
+
+.pv-pill--danger {
+  background: var(--danger-tint);
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.pv-pill--info {
+  background: var(--info-tint);
+  color: var(--info);
+  border-color: var(--info);
+}
+
+.pv-pill--neutral {
+  background: var(--raised);
+  color: var(--text-muted);
+  border-color: var(--border);
+}

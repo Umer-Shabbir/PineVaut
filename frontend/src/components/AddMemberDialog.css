@@ -1,0 +1,14 @@
+.pv-allowance-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+
+.pv-allowance-row__amount {
+  flex: 1;
+}
+
+.pv-allowance-row__unit {
+  flex: 0 0 100px;
+  width: 100px;
+}

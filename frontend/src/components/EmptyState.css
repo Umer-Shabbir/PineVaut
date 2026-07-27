@@ -1,0 +1,31 @@
+.pv-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: var(--space-3);
+  padding: var(--space-12) var(--space-6);
+  color: var(--text-secondary);
+}
+
+.pv-empty__icon {
+  color: var(--text-muted);
+}
+
+.pv-empty--error .pv-empty__icon {
+  color: var(--danger);
+}
+
+.pv-empty__title {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
+  color: var(--text);
+}
+
+.pv-empty__description {
+  margin: 0;
+  max-width: 360px;
+  font-size: var(--text-base);
+  color: var(--text-muted);
+}

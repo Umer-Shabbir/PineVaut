@@ -1,0 +1,67 @@
+.pv-checkbox-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.pv-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  cursor: pointer;
+  width: fit-content;
+}
+
+.pv-checkbox__input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+
+.pv-checkbox__box {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: transparent;
+  transition: background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard);
+}
+
+.pv-checkbox__input:checked ~ .pv-checkbox__box {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.pv-checkbox__input:focus-visible ~ .pv-checkbox__box {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.pv-checkbox__input:disabled ~ .pv-checkbox__box {
+  opacity: 0.5;
+}
+
+.pv-checkbox:has(.pv-checkbox__input:disabled) {
+  cursor: not-allowed;
+}
+
+.pv-checkbox__label {
+  font-size: var(--text-base);
+  color: var(--text);
+}
+
+.pv-checkbox-field__error {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--danger);
+}

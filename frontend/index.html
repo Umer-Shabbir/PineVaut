@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- Matches the manifest's theme_color (vite.config.ts) and the --bg tokens. Two entries so the
+         browser chrome follows the app's own light/dark surfaces rather than fighting them. -->
+    <meta name="theme-color" content="#F8FAF9" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0B0F0D" media="(prefers-color-scheme: dark)" />
+    <meta name="description" content="Your household's shared, redundant file vault." />
+    <title>PineVault</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

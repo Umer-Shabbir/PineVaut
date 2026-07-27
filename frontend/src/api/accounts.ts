@@ -1,0 +1,54 @@
+// /api/accounts/* (ARCHITECTURE.md §8) — admin-only pooled Google Drives: linking, health, capacity.
+// Linking is admin-only by design and has no member-facing counterpart (golden rule §2 #11).
+import { api } from '@/api/client';
+import type { AccountRemoval, PoolAccount, PoolHealth, StartedAccountLink } from '@/types/accounts';
+
+/**
+ * Tag on the message the OAuth popup posts back when Google's consent finishes
+ * (backend/src/lib/oauthBridge.ts). Declared here independently — the two
+ * projects share no code, only this agreed value (AGENTS.md §2 #10).
+ */
+export const ACCOUNT_LINK_MESSAGE_SOURCE = 'pinevault-account-link';
+
+export function listAccounts(): Promise<PoolAccount[]> {
+  return api.get<{ accounts: PoolAccount[] }>('/accounts').then((res) => res.accounts);
+}
+
+export function getAccount(id: string): Promise<PoolAccount> {
+  return api.get<{ account: PoolAccount }>(`/accounts/${id}`).then((res) => res.account);
+}
+
+/** Redundancy state of the pool as a whole — the one figure the admin overview can't derive itself. */
+export function getPoolHealth(): Promise<PoolHealth> {
+  return api.get<PoolHealth>('/accounts/pool-health');
+}
+
+/**
+ * Begins adding `ownerUserId`'s Drive to the pool: returns the URL that owner completes at
+ * Google's own consent screen. No token ever reaches this side of the wire — the result of the
+ * consent comes back as a message from the popup, carrying an outcome and an account id at most.
+ */
+export function startLink(ownerUserId: string): Promise<StartedAccountLink> {
+  return api.post<StartedAccountLink>('/accounts/link/start', { ownerUserId });
+}
+
+/**
+ * Takes a Drive out of the pool. Answers `204` when it held nothing and is already gone, or `202`
+ * with the work ahead when its copies have to be rebuilt on other Drives first — the client wrapper
+ * turns a 204 into `undefined`, so the empty case is normalised here rather than at the call site.
+ * A pool that couldn't rebuild them rejects with an ApiError carrying the reason.
+ */
+export function removeAccount(id: string): Promise<AccountRemoval> {
+  return api
+    .delete<AccountRemoval | undefined>(`/accounts/${id}`)
+    .then((outcome) => outcome ?? { status: 'removed' });
+}
+
+/**
+ * Begins re-consent for a Drive already in the pool whose permission has lapsed. Symmetrical with
+ * {@link startLink} — same pop-up, same message back — but the backend updates the existing account
+ * rather than adding one, and Google is asked to pre-select that Drive's own address.
+ */
+export function renewAccount(id: string): Promise<StartedAccountLink> {
+  return api.post<StartedAccountLink>(`/accounts/${id}/renew`);
+}

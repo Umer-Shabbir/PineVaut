@@ -1,0 +1,21 @@
+.pv-skeleton {
+  display: inline-block;
+  background: linear-gradient(90deg, var(--sunken) 25%, var(--raised) 50%, var(--sunken) 75%);
+  background-size: 200% 100%;
+  animation: pv-skeleton-shimmer 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pv-skeleton {
+    animation: none;
+  }
+}
+
+@keyframes pv-skeleton-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}

@@ -1,0 +1,114 @@
+.pv-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  border-radius: var(--radius-control);
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  font-weight: var(--weight-medium);
+  line-height: 1;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+  white-space: nowrap;
+}
+
+.pv-button--md {
+  height: 36px;
+  padding: 0 var(--space-4);
+}
+
+.pv-button--sm {
+  height: 32px;
+  padding: 0 var(--space-3);
+  font-size: var(--text-sm);
+}
+
+.pv-button--full {
+  width: 100%;
+}
+
+.pv-button:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.pv-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+/* primary */
+.pv-button--primary {
+  background: var(--accent);
+  color: #ffffff;
+}
+.pv-button--primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+.pv-button--primary:active:not(:disabled) {
+  background: var(--accent-pressed);
+}
+
+/* secondary */
+.pv-button--secondary {
+  background: var(--surface);
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+.pv-button--secondary:hover:not(:disabled) {
+  background: var(--raised);
+}
+.pv-button--secondary:active:not(:disabled) {
+  background: var(--sunken);
+}
+
+/* ghost */
+.pv-button--ghost {
+  background: transparent;
+  color: var(--text-secondary);
+}
+.pv-button--ghost:hover:not(:disabled) {
+  background: var(--raised);
+  color: var(--text);
+}
+.pv-button--ghost:active:not(:disabled) {
+  background: var(--sunken);
+}
+
+/* destructive */
+.pv-button--destructive {
+  background: var(--danger);
+  color: #ffffff;
+}
+.pv-button--destructive:hover:not(:disabled) {
+  filter: brightness(0.92);
+}
+.pv-button--destructive:active:not(:disabled) {
+  filter: brightness(0.85);
+}
+
+.pv-button__spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: var(--radius-full);
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  opacity: 0.85;
+  animation: pv-spin 700ms linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pv-button__spinner {
+    animation: none;
+  }
+}
+
+@keyframes pv-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

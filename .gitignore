@@ -1,0 +1,32 @@
+# Dependencies
+node_modules/
+.claude/
+# Package manager — pnpm only; don't commit npm/yarn lockfiles (AGENTS.md §6)
+package-lock.json
+yarn.lock
+
+# Env & secrets — never commit .env (AGENTS.md §2 #5, §5)
+.env
+.env.*
+!.env.example
+
+# Build output
+dist/
+build/
+
+# Scratch space for in-progress resumable uploads (TUS_UPLOAD_DIR, ARCHITECTURE.md §9)
+.tus-uploads/
+
+# Logs
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# Secret material kept outside the deployed environment (ARCHITECTURE.md §9)
+*.pem
+*.key
+
+# OS / misc
+.DS_Store
+Thumbs.db
+.idea/

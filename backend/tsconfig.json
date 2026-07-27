@@ -1,0 +1,26 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022"],
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    // Production runs the TypeScript sources through tsx (`pnpm start`), so this compiler never
+    // emits — `pnpm build` is a compile gate that fails the deploy on a type error, nothing more.
+    // Emitting was worse than useless: `tsc` does not rewrite the `@/*` aliases below, and
+    // "bundler" resolution emits extensionless relative specifiers Node's ESM loader rejects, so
+    // the output could not start. See ARCHITECTURE.md §9.
+    "noEmit": true,
+    "paths": {
+      "@/*": ["./src/*"]
+    }
+  },
+  "include": ["src"]
+}

@@ -1,0 +1,75 @@
+.pv-radio-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.pv-radio {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  cursor: pointer;
+  width: fit-content;
+}
+
+.pv-radio__input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+
+.pv-radio__dot {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  position: relative;
+  transition: border-color var(--duration-fast) var(--ease-standard);
+}
+
+.pv-radio__dot::after {
+  content: '';
+  position: absolute;
+  inset: 4px;
+  border-radius: var(--radius-full);
+  background: var(--accent);
+  transform: scale(0);
+  transition: transform var(--duration-fast) var(--ease-standard);
+}
+
+.pv-radio__input:checked ~ .pv-radio__dot {
+  border-color: var(--accent);
+}
+
+.pv-radio__input:checked ~ .pv-radio__dot::after {
+  transform: scale(1);
+}
+
+.pv-radio__input:focus-visible ~ .pv-radio__dot {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.pv-radio__input:disabled ~ .pv-radio__dot {
+  opacity: 0.5;
+}
+
+.pv-radio:has(.pv-radio__input:disabled) {
+  cursor: not-allowed;
+}
+
+.pv-radio__label {
+  font-size: var(--text-base);
+  color: var(--text);
+}
+
+.pv-radio-field__error {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--danger);
+}

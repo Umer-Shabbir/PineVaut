@@ -1,0 +1,38 @@
+.pv-accounts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.pv-accounts__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+
+.pv-accounts__heading {
+  max-width: 640px;
+}
+
+.pv-accounts__title {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-xl);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-heading);
+  color: var(--text);
+  letter-spacing: -0.02em;
+}
+
+.pv-accounts__subtitle {
+  margin: 0;
+  font-size: var(--text-base);
+  color: var(--text-secondary);
+}
+
+.pv-accounts__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}

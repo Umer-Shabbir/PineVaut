@@ -1,0 +1,127 @@
+.pv-steps {
+  display: flex;
+  align-items: flex-start;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.pv-steps__item {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  text-align: center;
+}
+
+/* Connector: a hairline between this item's marker and the previous one's.
+   Positioned relative to this item's own box (left: -50%, width: 100%), so it
+   always spans exactly from the previous marker's centre to this marker's
+   centre when items are equal width. */
+.pv-steps__item:not(:first-child)::before {
+  content: '';
+  position: absolute;
+  top: 13px;
+  left: -50%;
+  width: 100%;
+  height: 1px;
+  background: var(--border-strong);
+  z-index: 0;
+}
+
+.pv-steps__item--done:not(:first-child)::before,
+.pv-steps__item--current:not(:first-child)::before {
+  background: var(--accent);
+}
+
+.pv-steps__marker {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.pv-steps__item--done .pv-steps__marker {
+  background: var(--accent-tint);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.pv-steps__item--current .pv-steps__marker {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.pv-steps__label {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+  line-height: var(--leading-body);
+}
+
+.pv-steps__item--done .pv-steps__label {
+  color: var(--text-secondary);
+}
+
+.pv-steps__item--current .pv-steps__label {
+  color: var(--text);
+  font-weight: var(--weight-semibold);
+}
+
+.pv-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+
+/* Below 640px: keep the markers and their connectors, but drop the text
+   labels from view (they stay in the accessibility tree via the same
+   clip technique as .pv-visually-hidden) and stop the row stretching edge to
+   edge, so the connectors read as short links between compact markers. */
+@media (max-width: 640px) {
+  .pv-steps {
+    justify-content: center;
+  }
+
+  .pv-steps__item {
+    flex: 0 0 auto;
+    gap: 0;
+    padding: 0 var(--space-3);
+  }
+
+  .pv-steps__item:not(:first-child)::before {
+    top: 11px;
+  }
+
+  .pv-steps__marker {
+    width: 24px;
+    height: 24px;
+  }
+
+  .pv-steps__label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+  }
+}

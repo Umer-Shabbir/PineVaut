@@ -1,0 +1,223 @@
+.pv-file-table-wrap {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.pv-file-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.pv-file-table thead tr {
+  background: var(--sunken);
+}
+
+.pv-file-table th {
+  text-align: left;
+  padding: var(--space-2) var(--space-4);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border);
+}
+
+.pv-file-table__checkbox-cell {
+  width: 40px;
+}
+
+.pv-file-table__actions-cell {
+  width: 160px;
+}
+
+.pv-file-table__sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.pv-file-table__sort-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+  border-radius: 4px;
+}
+
+.pv-file-table__sort-icon {
+  color: var(--accent);
+}
+
+.pv-file-table tbody tr {
+  height: 44px;
+  border-bottom: 1px solid var(--border);
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+
+.pv-file-table tbody tr:last-child {
+  border-bottom: none;
+}
+
+.pv-file-table tbody tr:hover {
+  background: var(--raised);
+}
+
+.pv-file-table__row--selected {
+  background: var(--accent-tint);
+}
+
+.pv-file-table td {
+  padding: 0 var(--space-4);
+  font-size: var(--text-base);
+  color: var(--text);
+  vertical-align: middle;
+}
+
+.pv-file-table__name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pv-file-table__muted {
+  color: var(--text-muted);
+}
+
+.pv-file-table__actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity var(--duration-fast) var(--ease-standard);
+}
+
+.pv-file-table tbody tr:hover .pv-file-table__actions,
+.pv-file-table tbody tr:focus-within .pv-file-table__actions {
+  opacity: 1;
+}
+
+.pv-file-table__action {
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-control);
+  border: none;
+  background: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.pv-file-table__action:hover {
+  background: var(--sunken);
+  color: var(--text);
+}
+
+.pv-file-table__action:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.pv-file-table__action--danger:hover {
+  color: var(--danger);
+  background: var(--danger-tint);
+}
+
+input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+/* Mobile stacked cards */
+.pv-file-cards {
+  display: none;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.pv-file-cards__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border);
+  cursor: default;
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+
+.pv-file-cards__row:hover {
+  background: var(--raised);
+}
+
+.pv-file-cards__row:last-child {
+  border-bottom: none;
+}
+
+.pv-file-cards__text {
+  flex: 1;
+  min-width: 0;
+}
+
+.pv-file-cards__name {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  font-size: var(--text-base);
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pv-file-cards__meta {
+  margin: 2px 0 0;
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.pv-file-cards__more {
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-control);
+  border: none;
+  background: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.pv-file-cards__more:hover {
+  background: var(--raised);
+}
+
+.pv-file-cards__more:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+@media (max-width: 768px) {
+  .pv-file-table {
+    display: none;
+  }
+
+  .pv-file-cards {
+    display: block;
+  }
+}
