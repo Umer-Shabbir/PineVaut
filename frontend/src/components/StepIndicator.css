@@ -63,7 +63,7 @@
 .pv-steps__item--current .pv-steps__marker {
   background: var(--accent);
   border-color: var(--accent);
-  color: #ffffff;
+  color: var(--accent-on);
 }
 
 .pv-steps__label {

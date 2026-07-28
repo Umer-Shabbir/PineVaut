@@ -56,9 +56,14 @@ export function AppShell({
       <div className={`pv-shell__sidebar${drawerOpen ? ' pv-shell__sidebar--open' : ''}`}>
         <Sidebar
           role={role}
+          displayName={displayName}
+          email={email}
           usedBytes={usedBytes}
           quotaBytes={quotaBytes}
           spaces={spaces}
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          onLogOut={handleLogOut}
           onNavigate={() => setDrawerOpen(false)}
         />
       </div>
@@ -81,13 +86,15 @@ export function AppShell({
           activeUploadCount={activeUploadCount}
           hasUnseenFailure={hasUnseenFailure}
           onActivityClick={onActivityClick ?? (() => {})}
-          displayName={displayName}
-          email={email}
           theme={theme}
           onToggleTheme={toggleTheme}
-          onLogOut={handleLogOut}
         />
-        <main className="pv-shell__content">{children}</main>
+        <main className="pv-shell__content">
+          {/* The cap lives on this wrapper rather than on the scroll container, so the scrollbar
+              stays at the window edge — and rather than on the children, so a `position: fixed`
+              overlay a page renders (the drag-and-drop scrim) isn't caught by it. */}
+          <div className="pv-shell__container">{children}</div>
+        </main>
       </div>
 
       <button type="button" className="pv-fab" onClick={onUploadClick} aria-label="Upload files">

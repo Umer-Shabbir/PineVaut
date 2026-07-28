@@ -44,7 +44,7 @@
 /* primary */
 .pv-button--primary {
   background: var(--accent);
-  color: #ffffff;
+  color: var(--accent-on);
 }
 .pv-button--primary:hover:not(:disabled) {
   background: var(--accent-hover);
@@ -53,14 +53,19 @@
   background: var(--accent-pressed);
 }
 
-/* secondary */
+/* secondary
+   The four --pv-button-* hooks are a deliberate, documented seam rather than a loose end: a
+   secondary button sitting inside a tinted region (AttentionBanner) has to take that region's
+   colour, and the alternative was either a tone prop nothing else wanted or another component
+   reaching in with `.pv-attention .pv-button--secondary`, which is the fragile version of this.
+   Each falls back to the neutral value, so a button outside such a region is unaffected. */
 .pv-button--secondary {
-  background: var(--surface);
-  color: var(--text);
-  border-color: var(--border-strong);
+  background: var(--pv-button-surface, var(--surface));
+  color: var(--pv-button-label, var(--text));
+  border-color: var(--pv-button-line, var(--border-strong));
 }
 .pv-button--secondary:hover:not(:disabled) {
-  background: var(--raised);
+  background: var(--pv-button-surface-hover, var(--raised));
 }
 .pv-button--secondary:active:not(:disabled) {
   background: var(--sunken);
@@ -82,7 +87,7 @@
 /* destructive */
 .pv-button--destructive {
   background: var(--danger);
-  color: #ffffff;
+  color: var(--danger-on);
 }
 .pv-button--destructive:hover:not(:disabled) {
   filter: brightness(0.92);

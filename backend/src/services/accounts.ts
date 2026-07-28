@@ -11,7 +11,7 @@ import { CHUNK_OVERHEAD_BYTES } from '@/lib/chunkCrypto';
 import { ConflictError, NotFoundError } from '@/lib/errors';
 import { QUEUE_ACCOUNT_EVACUATION, enqueue } from '@/jobs/queue';
 import { revokeAccountGrant } from '@/services/accountLinks';
-import { REPLICA_COUNT, measureAccountLoad } from '@/services/storage';
+import { driveReserveBytes, measureAccountLoad, replicaCount, usableFreeBytes } from '@/services/storage';
 
 const accountColumns = {
   id: googleAccounts.id,
@@ -85,14 +85,19 @@ export interface RemovalPreflight {
  * answers before it will let the admin near the destructive button.
  *
  * Two conditions, and the account-count one is the easy half to miss: a chunk's copies have to sit
- * on {@link REPLICA_COUNT} *different* Drives (ARCHITECTURE.md §7), and the outgoing one can't be one
+ * on {@link replicaCount} *different* Drives (ARCHITECTURE.md §7), and the outgoing one can't be one
  * of them, so there have to be that many others still active. Removing a Drive from a two-Drive pool
  * therefore cannot preserve redundancy no matter how much free space the survivor has.
  */
 export async function preflightRemoval(id: string): Promise<RemovalPreflight> {
   const load = await measureAccountLoad(id);
+  const wanted = await replicaCount();
 
-  const freeBytes = sql<string>`greatest(${googleAccounts.totalBytes} - ${googleAccounts.usedBytes}, 0)`;
+  // The same expression the allocator uses, reserve and all (`usableFreeBytes`,
+  // src/services/storage.ts). Computing "free" differently here is how a removal gets approved against
+  // room the allocator will then refuse to use — the evacuation would stall part-way with the Drive
+  // already marked `leaving`, which is worse than refusing up front.
+  const freeBytes = usableFreeBytes(await driveReserveBytes());
   const [others] = await db
     .select({
       accounts: sql<string>`count(*)`,
@@ -109,8 +114,7 @@ export async function preflightRemoval(id: string): Promise<RemovalPreflight> {
     storedBytes: load.storedBytes,
     otherActiveAccounts,
     otherFreeBytes,
-    hasRoom:
-      load.copies === 0 || (otherActiveAccounts >= REPLICA_COUNT && otherFreeBytes >= load.storedBytes),
+    hasRoom: load.copies === 0 || (otherActiveAccounts >= wanted && otherFreeBytes >= load.storedBytes),
   };
 }
 
@@ -143,11 +147,12 @@ export async function beginAccountRemoval(id: string): Promise<RemovalOutcome> {
     return { status: 'removed' };
   }
 
-  if (preflight.otherActiveAccounts < REPLICA_COUNT) {
+  const wanted = await replicaCount();
+  if (preflight.otherActiveAccounts < wanted) {
     throw new ConflictError(
       `Removing this Drive would leave the pool with ${preflight.otherActiveAccounts} working ` +
         `${preflight.otherActiveAccounts === 1 ? 'account' : 'accounts'}, and every file needs a copy on ` +
-        `${REPLICA_COUNT} different ones. Add another Drive to the pool first.`,
+        `${wanted} different ones. Add another Drive to the pool first.`,
     );
   }
 

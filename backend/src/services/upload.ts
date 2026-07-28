@@ -1,13 +1,14 @@
 // The metadata half of an upload (ARCHITECTURE.md §3 "Write" steps 2-3): check the limits, record
 // the node, open a job row. The bytes arrive over tus (src/routes/upload.ts) and the storage work
 // happens on the queue (src/jobs/uploadProcessor.ts) — golden rule §2 #7 keeps both out of here.
-import { and, eq, lt } from 'drizzle-orm';
+import { and, eq, isNull, lt, sql } from 'drizzle-orm';
 import { db } from '@/db';
 import { activityLog, jobs, nodes } from '@/db/schema';
-import { QuotaExceededError } from '@/lib/errors';
-import { UPLOAD_EXPIRY_MS, uploadStore } from '@/lib/uploadStore';
+import { ConflictError, QuotaExceededError } from '@/lib/errors';
+import { applyUploadExpiry, uploadStore } from '@/lib/uploadStore';
 import { QUEUE_UPLOAD, enqueue } from '@/jobs/queue';
-import { assertParentOwned } from '@/services/nodes';
+import { assertNoNameCollision, assertParentOwned, trashNode } from '@/services/nodes';
+import { getSetting } from '@/services/settings';
 import { checkRoomFor } from '@/services/spaces';
 
 export interface UploadReservation {
@@ -16,10 +17,37 @@ export interface UploadReservation {
 }
 
 /**
+ * What to do when a file of that name is already there.
+ *
+ * `reject` is the default and is what a fresh upload should get: the member is told, and the tray
+ * offers Replace (`NameTakenError` carries what it needs to). `replace` is that button being pressed.
+ */
+export type UploadConflictPolicy = 'reject' | 'replace';
+
+/**
  * Claims room for a file before a single byte is accepted (Screens.md Screen 6, "turned away before
  * a single byte uploads"). The node goes in as `pending`, which is what makes the claim real: the
  * used-bytes arithmetic in src/services/users.ts counts `pending` files, so two large uploads
  * started at once can't both be told there's room for them.
+ *
+ * **Sibling names are checked here now, and they were not before.** ARCHITECTURE.md §4 states that
+ * sibling-name uniqueness is enforced in `src/services/nodes.ts` rather than by a database constraint
+ * (a unique index can't group NULL `parent_id` as one root level) — and every path went through it
+ * except this one, so uploading `budget.xlsx` twice quietly produced two files with one name in one
+ * folder. Everything downstream assumes that can't happen: a move, a rename or a restore into that
+ * folder then refuses against a name the member sees twice, and only one of the two is reachable by
+ * name in the browser. The check belonged here from the start.
+ *
+ * Replacing trashes the existing file rather than deleting it (DESIGN.md §4.6), which is what makes
+ * "update this file" a single action that is still undoable. It happens *before* the room check, on
+ * purpose: the old copy keeps counting against the allowance until it is purged, so a member replacing
+ * a 3 GB file inside a 5 GB allowance would otherwise be refused for needing 6 GB — and told to free
+ * space that the very act they are performing is about to stop using.
+ *
+ * That means a replace can leave the member temporarily over their allowance, by the size of the file
+ * they replaced, until they empty the trash or retention catches up. Deliberate: the alternative is
+ * refusing an update that will obviously fit, and DESIGN.md §4.4 already permits over-allocation
+ * elsewhere ("warn, don't block").
  */
 export async function reserveUpload(
   ownerUserId: string,
@@ -28,8 +56,15 @@ export async function reserveUpload(
   name: string,
   sizeBytes: number,
   mimeType: string | undefined,
+  onConflict: UploadConflictPolicy = 'reject',
 ): Promise<UploadReservation> {
   await assertParentOwned(ownerUserId, spaceId, parentId);
+
+  if (onConflict === 'replace') {
+    await replaceExisting(ownerUserId, spaceId, parentId, name);
+  } else {
+    await assertNoNameCollision(ownerUserId, spaceId, parentId, name);
+  }
 
   const room = await checkRoomFor(ownerUserId, spaceId, sizeBytes);
   if (!room.ok) throw new QuotaExceededError(sizeBytes, room.remainingBytes, room.scope);
@@ -45,6 +80,41 @@ export async function reserveUpload(
     .returning();
 
   return { node, job };
+}
+
+/**
+ * Clears the way for a replacing upload by putting whatever is in its place into the trash.
+ *
+ * Refuses to replace a **folder** with a file. That is not an update by any reading — it would trash a
+ * whole subtree to make room for one file, and no upload dialog should be able to do that by accident.
+ * Nothing to replace is fine and does nothing: a Replace that races another member's... own delete
+ * should still upload rather than failing on the absence of the thing it was going to remove.
+ */
+async function replaceExisting(
+  ownerUserId: string,
+  spaceId: string,
+  parentId: string | null,
+  name: string,
+): Promise<void> {
+  const [existing] = await db
+    .select()
+    .from(nodes)
+    .where(
+      and(
+        eq(nodes.ownerUserId, ownerUserId),
+        eq(nodes.spaceId, spaceId),
+        parentId === null ? isNull(nodes.parentId) : eq(nodes.parentId, parentId),
+        isNull(nodes.deletedAt),
+        sql`lower(${nodes.name}) = lower(${name})`,
+      ),
+    )
+    .limit(1);
+
+  if (!existing) return;
+  if (existing.type === 'folder') {
+    throw new ConflictError(`"${existing.name}" is a folder. Rename the file you are uploading.`);
+  }
+  await trashNode(ownerUserId, existing.id);
 }
 
 /** Hands the received bytes to the job runner. Called once tus reports the transfer complete. */
@@ -80,8 +150,11 @@ export async function abandonReservation(nodeId: string): Promise<void> {
  * Also drops the half-written file from the scratch disk, whose bytes are plaintext
  * (ARCHITECTURE.md §9) and so should not outlive the reservation they belonged to.
  */
-export async function sweepAbandonedUploads(maxAgeMs: number = UPLOAD_EXPIRY_MS): Promise<number> {
-  const cutoff = new Date(Date.now() - maxAgeMs);
+export async function sweepAbandonedUploads(maxAgeMs?: number): Promise<number> {
+  // The caller can pin the window (the tests do); otherwise it is the admin's setting. Resolved here
+  // rather than as a default parameter so the value is read per sweep instead of once at module load.
+  const window = maxAgeMs ?? (await getSetting('uploadExpiryMs'));
+  const cutoff = new Date(Date.now() - window);
 
   const stale = await db
     .select({ nodeId: nodes.id, ownerUserId: nodes.ownerUserId, jobId: jobs.id })
@@ -108,7 +181,12 @@ export async function sweepAbandonedUploads(maxAgeMs: number = UPLOAD_EXPIRY_MS)
   // upload waiting on the queue is never touched. Called on the datastore rather than through
   // `tusServer.cleanUpExpiredUploads()`, which is the same call one layer up, so a job processor
   // doesn't have to import a route module.
+  //
+  // The store keeps its own copy of the window and it has to agree with the one the rows were selected
+  // against, or the scratch file outlives the reservation it belonged to — and those bytes are
+  // plaintext (ARCHITECTURE.md §9).
   try {
+    applyUploadExpiry(window);
     await uploadStore.deleteExpired();
   } catch {
     console.warn('Could not clear expired upload scratch files; they will be retried next sweep.');

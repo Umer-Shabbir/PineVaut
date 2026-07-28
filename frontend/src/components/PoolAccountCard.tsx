@@ -1,5 +1,7 @@
 import type { ReactNode } from 'react';
 import { Button } from '@/components/Button';
+import { Card } from '@/components/Card';
+import { Meter } from '@/components/Meter';
 import { StatusPill } from '@/components/StatusPill';
 import type { StatusTone } from '@/components/StatusPill';
 import { formatBytes, formatDate } from '@/lib/format';
@@ -70,7 +72,7 @@ export function PoolAccountCard({ account, renewing = false, onRenew, onRemove }
   const freeBytes = Math.max(account.totalBytes - account.usedBytes, 0);
 
   return (
-    <article className="pv-account-card">
+    <Card className="pv-account-card">
       <div className="pv-account-card__header">
         <div className="pv-account-card__identity">
           <p className="pv-account-card__email">{account.googleEmail}</p>
@@ -82,19 +84,13 @@ export function PoolAccountCard({ account, renewing = false, onRenew, onRemove }
       </div>
 
       <div className="pv-account-card__bar">
-        <div
-          className="pv-account-card__bar-track"
-          role="progressbar"
-          aria-valuenow={Math.round(Math.min(ratio, 1) * 100)}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-label={`Storage used on ${account.googleEmail}`}
-        >
-          <div
-            className={`pv-account-card__bar-fill pv-account-card__bar-fill--${barTone}`}
-            style={{ width: `${Math.min(ratio, 1) * 100}%` }}
-          />
-        </div>
+        <Meter
+          value={ratio}
+          tone={barTone}
+          size="md"
+          label={`Storage used on ${account.googleEmail}`}
+          readout={`${Math.round(Math.min(ratio, 1) * 100)}%`}
+        />
         <p className="pv-account-card__figures">
           {formatBytes(account.usedBytes)} used · {formatBytes(account.totalBytes)} total · {formatBytes(freeBytes)} free
         </p>
@@ -123,6 +119,6 @@ export function PoolAccountCard({ account, renewing = false, onRenew, onRemove }
           </Button>
         </div>
       </div>
-    </article>
+    </Card>
   );
 }

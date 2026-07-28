@@ -16,6 +16,20 @@ export interface HouseholdMember {
   lastActiveAt: string | null;
 }
 
+/**
+ * The single-use link an admin hands to a new member, or re-issues when somebody has lost their way in
+ * (ARCHITECTURE.md §5 "Invite links").
+ *
+ * *This is what replaced the temporary password* the API used to return. Both endpoints that produced one
+ * — `POST /members` and `POST /members/:id/reset-password` — return this instead, and no password ever
+ * crosses the wire in either direction.
+ */
+export interface MemberInvite {
+  url: string;
+  /** ISO date the link stops working, if it hasn't been used or replaced first. */
+  expiresAt: string;
+}
+
 export type MemberActivityAction = 'upload' | 'delete';
 export type MemberActivityStatus = 'done' | 'failed';
 

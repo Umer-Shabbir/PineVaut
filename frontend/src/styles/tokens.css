@@ -1,41 +1,93 @@
 /* PineVault design tokens — the single source of truth for colour, typography, spacing,
-   radius, elevation and motion. Palette per Screens.md, signed off and transcribed into
-   DESIGN.md §6.2 on 2026-07-27, so the doc and this file now describe the same thing —
-   change both together. Components reference these variables, never raw hex/px (§6.7). */
+   radius, elevation and motion. Components reference these variables, never raw hex/px
+   (DESIGN.md §6.7). This file and DESIGN.md §6.2 describe the same system: change both together.
+
+   Revised 2026-07-27 (design system v2). Three things changed and are worth knowing:
+
+   1. The neutrals are now genuinely neutral. The previous ramp carried a green cast into every
+      surface, border and line of body text, which made the accent fight the background instead of
+      standing out of it. Surfaces and text are a cool grey ramp (the blue channel runs ~9 points
+      ahead of red); green appears only where it means something — actions, links, focus, success.
+   2. Light is the only default. There is deliberately **no** `@media (prefers-color-scheme: dark)`
+      block: dark is opt-in through the toggle, which writes `data-theme` (src/lib/theme.ts). See
+      DESIGN.md §6.2 for the reasoning. Both themes are still fully designed and AA-compliant.
+   3. Every foreground/background pair a component can actually produce is contrast-checked, and
+      two long-standing AA failures are fixed: `--text-muted` was 3.5:1 (needs 4.5:1 as small text)
+      and control borders were 1.5:1 (WCAG 1.4.11 needs 3:1 for the boundary of an interactive
+      component). The values below are the *lightest* greys that pass against the darkest surface
+      each one is used on, so they are as quiet as AA permits rather than arbitrarily dark.
+
+   Note the split between the two line tokens, because it is load-bearing:
+     --border         decorative hairlines — card edges, table rules, dividers. No contrast floor;
+                      these are not UI components, so 1.4.11 does not apply and they stay light.
+     --border-strong  the boundary of something you can interact with — inputs, secondary buttons,
+                      checkboxes, radios, switch tracks, the dropzone. Held at >=3:1. */
 
 :root {
   color-scheme: light;
 
-  /* colour — light */
-  --bg: #f8faf9;
-  --surface: #ffffff;
-  --raised: #f1f4f2;
-  --sunken: #edf0ee;
-  --text: #0f1a15;
-  --text-secondary: #4a5a52;
-  --text-muted: #78877f;
-  --border: #e3e8e5;
-  --border-strong: #cbd3ce;
-  --accent: #0e7350;
-  --accent-hover: #0a5c40;
-  --accent-pressed: #084832;
-  --accent-tint: #e6f2ec;
-  --accent-tint-border: #bfdccd;
-  --success: #0e7350;
-  --success-tint: #e6f2ec;
-  --warning: #9a6410;
-  --warning-tint: #fcf3e4;
-  --danger: #b42318;
-  --danger-tint: #fdecea;
-  --info: #1b5fa8;
-  --info-tint: #e8f0f9;
+  /* ---- colour: light (the default, and the mode the system is designed around) ---- */
 
-  /* type */
-  --font-sans: Inter, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  /* surfaces, page-backward to front-most.
+     Deepened 2026-07-28 on review of the built UI: the first pass sat so close to white that the
+     layering was theoretical — the page barely read as a shade behind its cards, so panels floated
+     with nothing to float against. `--surface` stays pure white, and everything behind it steps back
+     properly. Page-against-card separation went 1.034 → 1.091, card-against-hover 1.098 → 1.184. */
+  --bg: #f4f5f7;
+  --surface: #ffffff;
+  --raised: #eaecef;
+  --sunken: #e2e5ea;
+
+  /* ink */
+  --text: #17181b;
+  --text-secondary: #55575e;
+  /* Darkened with the surfaces above, not by taste: muted text has to keep 4.5:1 against the darkest
+     surface it lands on, which is now `--sunken`. This is the lightest value that still does. */
+  --text-muted: #64666d;
+
+  /* lines — see the note above on why there are two.
+     `--border` was hardened in the same pass (1.237 → 1.414 against a card). A hairline that can only
+     just be seen is not restraint, it is a table whose rows run together. */
+  --border: #d6d9df;
+  --border-strong: #83868e;
+
+  /* accent — the only place green appears */
+  --accent: #067a55;
+  --accent-hover: #056848;
+  --accent-pressed: #04533a;
+  --accent-tint: #ebf7f1;
+  --accent-tint-border: #c2e5d5;
+  /* label colour for text/icons sitting ON an accent fill. Exists because this cannot be a
+     hard-coded white: in dark mode the accent is a bright green and white on it is ~1.9:1. */
+  --accent-on: #ffffff;
+
+  /* semantic, each with a tint background and an on-* label where it is used as a fill */
+  --success: #067a55;
+  --success-tint: #ebf7f1;
+  --warning: #8a5a00;
+  --warning-tint: #fdf5e6;
+  --danger: #c0261c;
+  --danger-tint: #fdecea;
+  --danger-on: #ffffff;
+  --info: #1b5fa8;
+  --info-tint: #eaf1fa;
+
+  /* the wash behind a modal, drawer or bottom sheet */
+  --scrim: rgba(16, 17, 20, 0.5);
+  /* a barely-there fill for inset details (a toast's dismiss target, a meter track on a card) */
+  --overlay-subtle: rgba(16, 17, 20, 0.06);
+
+  /* ---- type ---- */
+  /* Inter is named first per DESIGN.md §6.2, but no webfont is downloaded: a household app that
+     works offline should not block first paint on a CDN, so this resolves to the platform UI face
+     (Segoe UI Variable, SF Pro, Roboto) on every machine that lacks Inter. */
+  --font-sans: Inter, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
   --font-mono: ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  --text-2xs: 0.625rem; /* 10px — numeric badges only (a count on an icon), never prose */
+  --text-eyebrow: 0.6875rem; /* 11px — the uppercase label above a card's contents, and nothing else */
   --text-xs: 0.75rem; /* 12px */
   --text-sm: 0.8125rem; /* 13px */
-  --text-base: 0.875rem; /* 14px */
+  --text-base: 0.875rem; /* 14px — body. A dense working tool, not a marketing page. */
   --text-md: 1rem; /* 16px */
   --text-lg: 1.25rem; /* 20px */
   --text-xl: 1.5rem; /* 24px */
@@ -45,8 +97,16 @@
   --weight-regular: 400;
   --weight-medium: 500;
   --weight-semibold: 600;
+  /* Optical tracking. Large type set at default tracking reads loose and dated; negative tracking
+     on headings is most of what separates a current interface from a 2015 one. Body stays at 0. */
+  --tracking-tight: -0.011em;
+  --tracking-tighter: -0.021em;
+  /* The one place tracking opens up instead of closing. At 11px uppercase, letters set solid read as
+     a single grey block; +0.06em is what turns it back into a legible label. Only --text-eyebrow
+     uses it, and the two tokens are meant to travel together. */
+  --tracking-eyebrow: 0.06em;
 
-  /* space — 4px scale */
+  /* ---- space — 4px scale. Compose only from these steps. ---- */
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
@@ -56,84 +116,81 @@
   --space-12: 48px;
   --space-16: 64px;
 
-  /* radius */
-  --radius-control: 8px;
+  /* ---- radius ---- */
+  --radius-sm: 6px; /* pills, chips, small badges */
+  --radius-control: 8px; /* inputs, buttons */
   --radius-card: 12px;
   --radius-overlay: 16px;
   --radius-full: 9999px;
 
-  /* shadow */
-  --shadow-sm: 0 1px 2px rgba(15, 26, 21, 0.06);
-  --shadow-md: 0 4px 12px rgba(15, 26, 21, 0.08), 0 1px 3px rgba(15, 26, 21, 0.06);
-  --shadow-lg: 0 16px 40px rgba(15, 26, 21, 0.14);
+  /* ---- elevation ----
+     Cards are defined by a 1px border, never a shadow. Shadow belongs only to things that float.
+     Neutral black rather than the old green-tinted rgba, so a shadow reads as depth and not as
+     a colour. Two layers each: a tight contact shadow plus a wide diffuse one. */
+  --shadow-xs: 0 1px 2px rgba(16, 17, 20, 0.04);
+  --shadow-sm: 0 1px 2px rgba(16, 17, 20, 0.05), 0 1px 1px rgba(16, 17, 20, 0.04);
+  --shadow-md: 0 4px 12px rgba(16, 17, 20, 0.07), 0 1px 3px rgba(16, 17, 20, 0.05);
+  --shadow-lg: 0 16px 40px rgba(16, 17, 20, 0.12), 0 4px 12px rgba(16, 17, 20, 0.06);
 
-  /* focus */
-  --focus-ring: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent), 0 0 0 7px rgba(14, 115, 80, 0.2);
+  /* ---- focus ----
+     A 2px accent ring at 2px offset. The offset layer is its own token so a control on a
+     non-white backdrop (a hovered table row, an accent panel) can set --focus-ring-offset
+     locally and keep the gap invisible instead of punching a white hole in the background.
+     4px total, down from the previous 7px: crisper, and still far above the 3:1 that
+     WCAG 1.4.11 asks of a focus indicator (accent on surface is 5.35:1). */
+  --focus-ring-offset: var(--surface);
+  --focus-ring: 0 0 0 2px var(--focus-ring-offset), 0 0 0 4px var(--accent);
+  --focus-ring-danger: 0 0 0 2px var(--focus-ring-offset), 0 0 0 4px var(--danger);
 
-  /* motion */
+  /* ---- motion — nothing decorative ---- */
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
   --duration-fast: 150ms;
   --duration-standard: 200ms;
 }
 
+/* Dark is designed, not inverted — and it is entered only by explicit choice. There is no
+   prefers-color-scheme block on purpose (see the header note and DESIGN.md §6.2). */
 :root[data-theme='dark'] {
   color-scheme: dark;
 
-  --bg: #0b0f0d;
-  --surface: #121815;
-  --raised: #1a211d;
-  --sunken: #0e1411;
-  --text: #e9efea;
-  --text-secondary: #a8b5ad;
-  --text-muted: #7c8a82;
-  --border: #232c27;
-  --border-strong: #333e37;
-  --accent: #4fc48d;
-  --accent-hover: #6bd3a2;
-  --accent-pressed: #38a873;
-  --accent-tint: #12291f;
-  --accent-tint-border: #1e4433;
-  --success: #4fc48d;
-  --success-tint: #12291f;
-  --warning: #e0a94a;
+  --bg: #0c0d0f;
+  --surface: #14161a;
+  --raised: #1c1f24;
+  --sunken: #101215;
+
+  --text: #f0f1f3;
+  --text-secondary: #a9adb5;
+  --text-muted: #84868d;
+
+  --border: #24272d;
+  --border-strong: #676970;
+
+  --accent: #3fcb92;
+  --accent-hover: #5fd9a8;
+  --accent-pressed: #2fb07c;
+  --accent-tint: #0f241b;
+  --accent-tint-border: #1d4232;
+  /* Dark ink on a bright accent. White here would be 1.9:1 — this token exists for this line. */
+  --accent-on: #04140d;
+
+  --success: #3fcb92;
+  --success-tint: #0f241b;
+  --warning: #e3ad52;
   --warning-tint: #2a2113;
   --danger: #f97066;
   --danger-tint: #2a1614;
-  --info: #6ba6e8;
+  --danger-on: #2a0b08;
+  --info: #71aaea;
   --info-tint: #12212f;
 
-  --focus-ring: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent), 0 0 0 7px rgba(79, 196, 141, 0.2);
-}
+  --scrim: rgba(0, 0, 0, 0.62);
+  --overlay-subtle: rgba(255, 255, 255, 0.07);
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']) {
-    color-scheme: dark;
-
-    --bg: #0b0f0d;
-    --surface: #121815;
-    --raised: #1a211d;
-    --sunken: #0e1411;
-    --text: #e9efea;
-    --text-secondary: #a8b5ad;
-    --text-muted: #7c8a82;
-    --border: #232c27;
-    --border-strong: #333e37;
-    --accent: #4fc48d;
-    --accent-hover: #6bd3a2;
-    --accent-pressed: #38a873;
-    --accent-tint: #12291f;
-    --accent-tint-border: #1e4433;
-    --success: #4fc48d;
-    --success-tint: #12291f;
-    --warning: #e0a94a;
-    --warning-tint: #2a2113;
-    --danger: #f97066;
-    --danger-tint: #2a1614;
-    --info: #6ba6e8;
-    --info-tint: #12212f;
-
-    --focus-ring: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent), 0 0 0 7px rgba(79, 196, 141, 0.2);
-  }
+  /* Deeper and blacker: on a dark surface a soft grey shadow reads as fog rather than height. */
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.45), 0 1px 1px rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.5), 0 1px 3px rgba(0, 0, 0, 0.4);
+  --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.62), 0 4px 12px rgba(0, 0, 0, 0.45);
 }
 
 * {
@@ -152,13 +209,29 @@ body {
   font-family: var(--font-sans);
   font-size: var(--text-base);
   line-height: var(--leading-body);
+  /* Tabular lining numerals globally, so every size, percentage and date lines up in a column. */
   font-feature-settings: 'tnum' 1, 'lnum' 1;
   font-variant-numeric: tabular-nums lining-nums;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  /* Modern platform faces ship contextual alternates that improve nothing in UI copy. */
+  text-rendering: optimizeLegibility;
 }
 
 #root {
   min-height: 100%;
+}
+
+/* Headings are set tight by default rather than per-component, so no page can forget. */
+h1,
+h2,
+h3 {
+  letter-spacing: var(--tracking-tight);
+  line-height: var(--leading-heading);
+}
+
+h1 {
+  letter-spacing: var(--tracking-tighter);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -168,5 +241,6 @@ body {
     animation-duration: 0.001ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
   }
 }

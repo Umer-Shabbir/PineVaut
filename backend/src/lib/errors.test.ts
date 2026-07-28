@@ -9,9 +9,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
   ConflictError,
+  ForbiddenError,
+  NotFoundError,
   MALFORMED_INPUT_MESSAGE,
   QuotaExceededError,
+  describeError,
   errorHandler,
+  summarizeError,
 } from '@/lib/errors';
 
 interface Captured {
@@ -128,5 +132,119 @@ describe('a genuine server fault', () => {
     const { status } = respond('just a string');
 
     expect(status).toBe(500);
+  });
+});
+
+// The bug these exist for: a 500 that says what failed and never why.
+//
+// Drizzle wraps every failed statement in a `DrizzleQueryError` whose own message is only
+// "Failed query: <sql>"; the reason lives on `.cause`, and `Error.prototype.stack` does not include
+// it. The handler logged the stack, so three unapplied migrations produced an endless
+// "Unhandled error on GET /api/me: Failed query: select … from users" with nothing anywhere in the
+// output saying `column "invite_token_hash" does not exist`.
+describe('logging an unexpected error', () => {
+  /** Shaped like drizzle-orm's `DrizzleQueryError`, which is what the pool actually throws. */
+  function queryError(sql: string, params: unknown[], cause: Error): Error {
+    const err = new Error(`Failed query: ${sql}\nparams: ${params}`, { cause });
+    return Object.assign(err, { query: sql, params });
+  }
+
+  function pgError(message: string, code: string): Error {
+    return Object.assign(new Error(message), { code });
+  }
+
+  const undefinedColumn = pgError('column "invite_token_hash" does not exist', '42703');
+
+  it('names the cause, which is the only part worth logging', () => {
+    const described = describeError(
+      queryError('select "invite_token_hash" from "users" where "id" = $1', ['u_1'], undefinedColumn),
+    );
+
+    expect(described).toContain('column "invite_token_hash" does not exist');
+    expect(described).toContain('42703');
+  });
+
+  it('keeps the failing statement and the stack above it', () => {
+    const described = describeError(queryError('select 1 from "users"', [], undefinedColumn));
+
+    expect(described).toContain('Failed query: select 1 from "users"');
+    expect(described).toContain('\n    at ');
+  });
+
+  // Golden rule §2 #5. Drizzle interpolates the bound parameters straight into its message, and Better
+  // Auth's adapter shares this database client — so a failed insert into `session` puts the session
+  // token in the log unless it is taken back out. The count survives; the values do not.
+  it('never logs the bound parameters', () => {
+    const token = 'HdT8kyaPWkGNiDuRabKnjC9QU1Pi0GLz';
+    const err = queryError('insert into "session" ("token") values ($1)', [token], pgError('boom', '23505'));
+
+    for (const described of [describeError(err), summarizeError(err)]) {
+      expect(described).not.toContain(token);
+      expect(described).toContain('[1 redacted]');
+      expect(described).toContain('insert into "session"');
+    }
+  });
+
+  it('walks the whole chain, not just the first cause', () => {
+    const root = pgError('connect ECONNREFUSED', 'ECONNREFUSED');
+    const middle = new Error('pool exhausted', { cause: root });
+
+    expect(summarizeError(new Error('could not load settings', { cause: middle }))).toBe(
+      'Error: could not load settings — caused by: Error: pool exhausted — ' +
+        'caused by: Error: connect ECONNREFUSED (ECONNREFUSED)',
+    );
+  });
+
+  // A cycle is the only way a cause chain is unbounded, and it is the one that would hang the log line.
+  it('terminates on a cyclic cause', () => {
+    const a = new Error('a');
+    const b = new Error('b', { cause: a });
+    a.cause = b;
+
+    expect(summarizeError(b)).toBe('Error: b — caused by: Error: a');
+  });
+
+  it('handles a thrown non-Error and an error with no cause', () => {
+    expect(summarizeError('just a string')).toBe('just a string');
+    expect(describeError('just a string')).toBe('just a string');
+    expect(summarizeError(new Error('alone'))).toBe('Error: alone');
+  });
+
+  it('is what the handler actually logs', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    respond(queryError('select 1 from "settings"', [], pgError('relation "settings" does not exist', '42P01')));
+
+    expect(String(error.mock.calls[0][1])).toContain('relation "settings" does not exist');
+  });
+});
+
+// Golden rule §2 #4 has an information-disclosure half: refusing access must not confirm that the
+// thing exists. `ForbiddenError` and `NotFoundError` both answer 404/NOT_FOUND for that reason, and
+// this pins the part that actually leaked — the human-readable message, which used to differ and so
+// told a caller which of the two it had hit.
+describe('"not yours" is indistinguishable from "does not exist"', () => {
+  it('answers a forbidden reference byte-for-byte like a missing one', () => {
+    const forbidden = respond(new ForbiddenError());
+    const missing = respond(new NotFoundError());
+
+    expect(forbidden.status).toBe(404);
+    expect(forbidden).toEqual(missing);
+  });
+
+  it('leaves nothing in the response to tell the two apart', () => {
+    // Serialised, because a difference in a nested `details` key would leak just as well as the
+    // message did — and `toEqual` above would already have caught it, but this states the property.
+    expect(JSON.stringify(respond(new ForbiddenError()).body)).toBe(
+      JSON.stringify(respond(new NotFoundError()).body),
+    );
+  });
+
+  it('still lets a caller-supplied message through, for the relayed better-auth cases', () => {
+    // fromBetterAuthError passes better-auth's own already-user-safe text into these (src/lib/errors.ts).
+    // Only the *defaults* have to match; an explicit message is a deliberate choice by the caller.
+    const { body } = respond(new ForbiddenError('Only an admin can do that.'));
+
+    expect(body).toMatchObject({ error: { code: 'NOT_FOUND', message: 'Only an admin can do that.' } });
   });
 });

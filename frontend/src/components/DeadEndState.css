@@ -11,10 +11,6 @@
 }
 
 .pv-deadend__brand {
-  font-size: var(--text-md);
-  font-weight: var(--weight-semibold);
-  letter-spacing: -0.01em;
-  color: var(--text-muted);
   margin-bottom: var(--space-4);
 }
 
@@ -31,7 +27,7 @@
   font-size: var(--text-xl);
   font-weight: var(--weight-semibold);
   line-height: var(--leading-heading);
-  letter-spacing: -0.02em;
+  letter-spacing: var(--tracking-tighter);
   color: var(--text);
 }
 

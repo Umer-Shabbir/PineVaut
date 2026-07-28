@@ -24,7 +24,7 @@
   background: none;
   border: none;
   padding: var(--space-1) var(--space-1);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   font-size: var(--text-base);
   font-weight: var(--weight-regular);
   color: var(--text-secondary);

@@ -77,8 +77,8 @@
   padding: 0 3px;
   border-radius: var(--radius-full);
   background: var(--accent);
-  color: #ffffff;
-  font-size: 10px;
+  color: var(--accent-on);
+  font-size: var(--text-2xs);
   font-weight: var(--weight-semibold);
   display: flex;
   align-items: center;

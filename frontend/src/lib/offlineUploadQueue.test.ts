@@ -11,6 +11,7 @@ import {
   enqueue,
   forget,
   queuedFor,
+  forgetQueuedUploads,
   type QueuedUpload,
   type UploadQueueStore,
 } from '@/lib/offlineUploadQueue';
@@ -25,6 +26,10 @@ function memoryStore(): UploadQueueStore & { entries: Map<string, QueuedUpload> 
     all: () => Promise.resolve([...entries.values()]),
     put: (entry) => {
       entries.set(entry.id, entry);
+      return Promise.resolve();
+    },
+    clear: () => {
+      entries.clear();
       return Promise.resolve();
     },
     remove: (id) => {
@@ -207,5 +212,29 @@ describe('when a queued upload fails', () => {
 
     expect(report.outcomes[0]).toMatchObject({ result: 'retry', message: 'This upload could not be sent.' });
     expect(JSON.stringify(report)).not.toContain('not-a-real-error');
+  });
+});
+
+// ARCHITECTURE.md §2's shared-browser scenario, for the store that was missed by it. A queued entry
+// holds a real File — the member's plaintext bytes and file name — and sign-out has to take those with
+// it, or member A's files sit in IndexedDB waiting for member B to sign in on the same browser.
+describe('forgetting queued uploads on sign-out', () => {
+  it('drops every entry, not only the signed-out member’s', async () => {
+    await add('a1', RIN, 1);
+    await add('a2', ADA, 2);
+    expect(store.entries.size).toBe(2);
+
+    await forgetQueuedUploads(store);
+
+    // Unscoped on purpose: sign-out is exactly when we may not know whose data is lying around (an
+    // expired session, a member removed while signed in), so it clears rather than filters.
+    expect(store.entries.size).toBe(0);
+    expect(await queuedFor(store, RIN)).toEqual([]);
+    expect(await queuedFor(store, ADA)).toEqual([]);
+  });
+
+  it('is safe on an already-empty store', async () => {
+    await expect(forgetQueuedUploads(store)).resolves.toBeUndefined();
+    expect(store.entries.size).toBe(0);
   });
 });

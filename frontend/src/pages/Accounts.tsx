@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { AppShell } from '@/components/AppShell';
 import { Button } from '@/components/Button';
+import { Card } from '@/components/Card';
 import { EmptyState } from '@/components/EmptyState';
+import { PageHeader } from '@/components/PageHeader';
 import { PoolAccountCard } from '@/components/PoolAccountCard';
 import { RemoveAccountDialog } from '@/components/RemoveAccountDialog';
 import { RenewPermissionDialog } from '@/components/RenewPermissionDialog';
@@ -198,34 +200,33 @@ export default function Accounts() {
       onUploadClick={() => {}}
     >
       <div className="pv-accounts">
-        <header className="pv-accounts__header">
-          <div className="pv-accounts__heading">
-            <h1 className="pv-accounts__title">Accounts</h1>
-            <p className="pv-accounts__subtitle">
-              A pooled account is a Google Drive that has joined the shared vault — its free space becomes part of
-              everyone's storage.
-            </p>
-          </div>
-          <Button onClick={goToAddAccount}>Add account to pool</Button>
-        </header>
+        <PageHeader
+          title="Accounts"
+          description="A pooled account is a Google Drive that has joined the shared vault — its free space becomes part of everyone's storage."
+          actions={<Button onClick={goToAddAccount}>Add account to pool</Button>}
+        />
 
         {loadState === 'error' && (
-          <EmptyState
-            tone="error"
-            icon={<AlertEmptyIcon />}
-            title="Couldn't load accounts"
-            description="Something went wrong on our end. Check your connection and try again."
-            action={{ label: 'Try again', onClick: retryLoad }}
-          />
+          <Card>
+            <EmptyState
+              tone="error"
+              icon={<AlertEmptyIcon />}
+              title="Couldn't load accounts"
+              description="Something went wrong on our end. Check your connection and try again."
+              action={{ label: 'Try again', onClick: retryLoad }}
+            />
+          </Card>
         )}
 
         {loadState === 'loaded' && accounts.length === 0 && (
-          <EmptyState
-            icon={<NoAccountsIcon />}
-            title="No Drives have been added yet"
-            description="Pool capacity comes from linked Google accounts. Add one to get started."
-            action={{ label: 'Add account to pool', onClick: goToAddAccount }}
-          />
+          <Card>
+            <EmptyState
+              icon={<NoAccountsIcon />}
+              title="No Drives have been added yet"
+              description="Pool capacity comes from linked Google accounts. Add one to get started."
+              action={{ label: 'Add account to pool', onClick: goToAddAccount }}
+            />
+          </Card>
         )}
 
         {loadState === 'loaded' && accounts.length > 0 && (

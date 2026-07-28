@@ -13,6 +13,7 @@ const downloadChunk = vi.fn();
 const deleteChunk = vi.fn(async () => {});
 const revokeGrant = vi.fn(async () => {});
 const checkGrant = vi.fn();
+const checkChunkPresence = vi.fn();
 
 vi.mock('@/drive/client', () => ({
   uploadChunk,
@@ -20,6 +21,8 @@ vi.mock('@/drive/client', () => ({
   deleteChunk,
   revokeGrant,
   checkGrant,
+  checkChunkPresence,
+  setDriveRetryAttempts: vi.fn(),
   DRIVE_SCOPES: ['https://www.googleapis.com/auth/drive.file'],
   buildConsentUrl: vi.fn(() => 'https://accounts.google.com/o/oauth2/v2/auth'),
   exchangeConsentCode: vi.fn(),
@@ -34,7 +37,16 @@ vi.mock('@/jobs/queue', () => ({
   QUEUE_CHUNK_CLEANUP: 'chunk-cleanup',
   QUEUE_ACCOUNT_EVACUATION: 'account-evacuation',
   QUEUE_HOUSEKEEPING: 'housekeeping',
-  HOUSEKEEPING_TASKS: ['rebuild-scan', 'token-check', 'reservation-sweep'],
+  QUEUE_RESTORE_DRILL: 'restore-drill',
+  HOUSEKEEPING_TASKS: [
+    'rebuild-scan',
+    'token-check',
+    'reservation-sweep',
+    'trash-purge',
+    'metadata-backup',
+    'integrity-scan',
+    'key-rewrap',
+  ],
 }));
 
 const { db, pool } = await import('@/db');
@@ -141,8 +153,10 @@ beforeEach(() => {
   uploadChunk.mockClear();
   downloadChunk.mockClear();
   checkGrant.mockClear();
+  checkChunkPresence.mockClear();
   enqueue.mockClear();
   downloadChunk.mockResolvedValue(Buffer.alloc(STORED_BYTES));
+  checkChunkPresence.mockResolvedValue('present');
 });
 
 describe('rebuild scan — ARCHITECTURE.md §7 "loss"', () => {

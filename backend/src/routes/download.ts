@@ -42,7 +42,7 @@ downloadRouter.get('/:nodeId', async (req, res, next) => {
 
     for (const chunk of chunkMap) {
       const blob = await fetchChunkBlob(chunk.locations);
-      const plaintext = openChunk(chunk.id, blob, chunk.nonce, chunk.checksum);
+      const plaintext = openChunk(chunk.id, chunk.keyId, blob, chunk.nonce, chunk.checksum);
       // Backpressure: without this a fast pool would buffer the whole file in the socket.
       if (!res.write(plaintext)) {
         await new Promise<void>((resolve) => res.once('drain', resolve));

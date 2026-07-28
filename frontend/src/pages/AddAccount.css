@@ -6,12 +6,7 @@
   gap: var(--space-6);
 }
 
-.pv-add-account__card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-card);
-  padding: var(--space-6);
-}
+/* Surface, border, radius and padding come from Card as of 2026-07-28. */
 
 .pv-add-account__step {
   display: flex;
@@ -29,6 +24,7 @@
   font-size: var(--text-lg);
   font-weight: var(--weight-semibold);
   line-height: var(--leading-heading);
+  letter-spacing: var(--tracking-tight);
   color: var(--text);
 }
 
@@ -170,10 +166,6 @@
 }
 
 @media (max-width: 640px) {
-  .pv-add-account__card {
-    padding: var(--space-4);
-  }
-
   .pv-add-account__actions {
     flex-wrap: wrap;
   }

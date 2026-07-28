@@ -51,4 +51,5 @@ export const indexedDbUploadStore: UploadQueueStore = {
   all: () => run<QueuedUpload[]>('readonly', (store) => store.getAll() as IDBRequest<QueuedUpload[]>),
   put: (entry) => run('readwrite', (store) => store.put(entry)).then(() => undefined),
   remove: (id) => run('readwrite', (store) => store.delete(id)).then(() => undefined),
+  clear: () => run('readwrite', (store) => store.clear()).then(() => undefined),
 };

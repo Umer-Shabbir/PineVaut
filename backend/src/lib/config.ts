@@ -21,6 +21,35 @@ function optional(name: string): string | undefined {
   return value ? value : undefined;
 }
 
+/**
+ * Pins `sslmode=require` to the semantics it has *today*, which are `verify-full`.
+ *
+ * Neon hands out a connection string ending `?sslmode=require`, and `pg-connection-string` warns on
+ * every boot that in pg v9 that mode will adopt libpq semantics: encrypt the connection, but do
+ * **not** verify the server's certificate. Today it verifies, which is what this app has always run
+ * with — so writing the mode out explicitly changes nothing now and stops a dependency bump from
+ * silently downgrading the database connection later (AGENTS.md §12 "fail safe").
+ *
+ * It has to be done to the *string* rather than to `pg`'s `ssl` option. `ConnectionParameters`
+ * (pg 8.22) parses the connection string **over** the options it was given —
+ * `Object.assign({}, config, parse(config.connectionString))` — so an explicit `ssl` sitting beside a
+ * `connectionString` that carries `sslmode` is discarded before it reaches the socket. src/db/index.ts
+ * passed one for exactly this purpose and it never applied.
+ *
+ * Only the query string is touched, byte-for-byte, so a password containing anything at all is left
+ * alone; a URL this can't recognise is returned unchanged rather than guessed at.
+ */
+function pinSslMode(url: string): string {
+  const start = url.indexOf('?');
+  if (start === -1) return url;
+  const query = url
+    .slice(start + 1)
+    .split('&')
+    .map((param) => (param === 'sslmode=require' ? 'sslmode=verify-full' : param))
+    .join('&');
+  return `${url.slice(0, start + 1)}${query}`;
+}
+
 // Origin Google will send the browser back to after consent. Derived rather than configured
 // separately so there's only one place to get wrong, and handed to the frontend so it can
 // verify the origin of the popup's postMessage (src/lib/oauthBridge.ts).
@@ -70,7 +99,9 @@ export const config = {
   apiPort: resolvePort(),
   appUrl: required('APP_URL'),
   frontendOrigin: required('FRONTEND_ORIGIN'),
-  databaseUrl: required('DATABASE_URL'),
+  // Both database URLs go through `pinSslMode` (above) so every consumer — the Drizzle pool, pg-boss
+  // (src/jobs/queue.ts) — gets the same verified TLS, from the one place the environment is read.
+  databaseUrl: pinSslMode(required('DATABASE_URL')),
   // A separate Neon branch for the database-backed tests (ARCHITECTURE.md §9). Consulted **only**
   // when NODE_ENV is `test`, which vitest sets and `process.loadEnvFile()` cannot overwrite (it never
   // overrides an already-set variable), so leaving this in a `.env` can't repoint the running app at
@@ -78,7 +109,10 @@ export const config = {
   // chunk allocator chooses from every active `google_accounts` row — so a dev database with real
   // Drives linked makes those tests assert against the household's actual pool. See
   // `assertPoolIsolated` in src/lib/testFixtures.ts.
-  testDatabaseUrl: optional('TEST_DATABASE_URL'),
+  testDatabaseUrl: (() => {
+    const url = optional('TEST_DATABASE_URL');
+    return url ? pinSslMode(url) : undefined;
+  })(),
   betterAuth: {
     secret: required('BETTER_AUTH_SECRET'),
     url: required('BETTER_AUTH_URL'),
@@ -95,8 +129,27 @@ export const config = {
     configured: Boolean(googleClientId && googleClientSecret),
   },
   // Master key for AES-256-GCM at rest (ARCHITECTURE.md §6, AGENTS.md §2 #6). Format is
-  // validated where it's turned into a key, not here (src/lib/crypto.ts, src/lib/chunkCrypto.ts).
+  // validated where it's turned into a key, not here (src/lib/keyring.ts).
   masterEncryptionKey: required('MASTER_ENCRYPTION_KEY'),
+  /**
+   * Which keyring entry {@link masterEncryptionKey} *is* — the label written into `chunks.key_id` and
+   * onto every newly sealed token (ARCHITECTURE.md §6 "Rotating the master key").
+   *
+   * Defaults to `k1`, which is what every deployment that predates rotation was implicitly using and
+   * what migration `0006` backfills the column with. Rotating means: pick a new label, put the old
+   * key under it in `MASTER_ENCRYPTION_KEYS_RETIRED`, set the new key here, then run the rewrap.
+   */
+  masterEncryptionKeyId: optional('MASTER_ENCRYPTION_KEY_ID') ?? 'k1',
+  /**
+   * Keys that no longer seal anything but must still *open* what they sealed, as
+   * `label:base64,label:base64`. Empty until the first rotation.
+   *
+   * This is the whole reason rotation is possible at all: a per-chunk key is derived from the master
+   * and never stored (§6), so without somewhere to keep the previous master, replacing it makes every
+   * existing file undecryptable the instant it changes. An entry can be dropped once no `chunks.key_id`
+   * names it — which is exactly what the rewrap job's progress figure reports.
+   */
+  retiredEncryptionKeys: optional('MASTER_ENCRYPTION_KEYS_RETIRED') ?? '',
   // Shared secret the external cron pinger authenticates with (ARCHITECTURE.md §9 — there is no
   // cron product, just a free pinger calling one endpoint). Optional at boot on purpose: a server
   // without it still runs, and src/routes/cron.ts refuses the endpoint rather than leaving it open.

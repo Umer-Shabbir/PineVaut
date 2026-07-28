@@ -174,14 +174,30 @@ export async function deleteSpace(ownerUserId: string, spaceId: string): Promise
   const owned = await db.select({ id: spaces.id }).from(spaces).where(eq(spaces.ownerUserId, ownerUserId));
   if (owned.length <= 1) throw new ConflictError('This is your only space, so it cannot be deleted.');
 
+  // Live and trashed counted separately, because they need different sentences. A space whose browser
+  // looks empty but which still holds trashed files reads as a bug if it is refused with "still holds
+  // 3 items" — the member can't see three items. Those files are genuinely still stored (DESIGN.md
+  // §4.6), so the refusal stands; it just has to say where to look.
   const [contents] = await db
-    .select({ count: sql<string>`count(*)` })
+    .select({
+      live: sql<string>`count(*) filter (where ${nodes.deletedAt} is null)`,
+      trashed: sql<string>`count(*) filter (where ${nodes.deletedAt} is not null)`,
+    })
     .from(nodes)
     .where(eq(nodes.spaceId, spaceId));
-  const itemCount = Number(contents?.count ?? 0);
-  if (itemCount > 0) {
+
+  const liveCount = Number(contents?.live ?? 0);
+  const trashedCount = Number(contents?.trashed ?? 0);
+
+  if (liveCount > 0) {
     throw new ConflictError(
-      `"${space.name}" still holds ${itemCount} item${itemCount === 1 ? '' : 's'}. Empty it before deleting it.`,
+      `"${space.name}" still holds ${liveCount} item${liveCount === 1 ? '' : 's'}. Empty it before deleting it.`,
+    );
+  }
+  if (trashedCount > 0) {
+    throw new ConflictError(
+      `"${space.name}" looks empty but ${trashedCount} deleted item${trashedCount === 1 ? ' is' : 's are'} ` +
+        'still in the trash, taking up room. Empty the trash first.',
     );
   }
 

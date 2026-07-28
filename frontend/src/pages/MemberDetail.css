@@ -46,13 +46,15 @@
   flex-wrap: wrap;
 }
 
+/* Matches PageHeader's title — this page's header is the same block with an avatar and a pill
+   threaded through it, so the type has to be the same size or the app has two h1s. */
 .pv-member-detail__name {
   margin: 0;
-  font-size: var(--text-xl);
+  font-size: var(--text-2xl);
   font-weight: var(--weight-semibold);
   line-height: var(--leading-heading);
+  letter-spacing: var(--tracking-tighter);
   color: var(--text);
-  letter-spacing: -0.02em;
 }
 
 .pv-member-detail__email {
@@ -61,21 +63,11 @@
   color: var(--text-secondary);
 }
 
-.pv-member-detail__card {
+/* Surface, border, radius and padding come from Card; the stacking rhythm inside it is this page's. */
+.pv-member-detail__card > .pv-card__body {
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-card);
-  padding: var(--space-6);
-}
-
-.pv-member-detail__card-title {
-  margin: 0;
-  font-size: var(--text-md);
-  font-weight: var(--weight-semibold);
-  color: var(--text);
 }
 
 .pv-member-detail__stats {

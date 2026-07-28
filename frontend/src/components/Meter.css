@@ -1,0 +1,63 @@
+.pv-meter {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.pv-meter__track {
+  flex: 1;
+  min-width: 0;
+  border-radius: var(--radius-full);
+  background: var(--sunken);
+  overflow: hidden;
+}
+
+.pv-meter__track--sm {
+  height: 6px;
+}
+
+.pv-meter__track--md {
+  height: 10px;
+}
+
+.pv-meter__fill {
+  height: 100%;
+  border-radius: var(--radius-full);
+  transition: width var(--duration-standard) var(--ease-standard);
+}
+
+.pv-meter__fill--accent {
+  background: var(--accent);
+}
+
+.pv-meter__fill--warning {
+  background: var(--warning);
+}
+
+.pv-meter__fill--danger {
+  background: var(--danger);
+}
+
+/* A Drive whose access has lapsed reports nothing worth colouring — grey says "no reading" where
+   green would say "fine" and red would say "full". */
+.pv-meter__fill--neutral {
+  background: var(--border-strong);
+}
+
+.pv-meter__readout {
+  flex-shrink: 0;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  color: var(--text-muted);
+  min-width: 34px;
+  text-align: right;
+}
+
+.pv-meter__readout--warning {
+  color: var(--warning);
+}
+
+.pv-meter__readout--danger {
+  color: var(--danger);
+}

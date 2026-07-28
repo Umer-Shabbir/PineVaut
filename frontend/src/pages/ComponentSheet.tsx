@@ -1,5 +1,12 @@
 import type { ReactNode } from 'react';
+import { AttentionBanner } from '@/components/AttentionBanner';
 import { Button } from '@/components/Button';
+import { Card, CardFooterLink } from '@/components/Card';
+import { IconButton } from '@/components/IconButton';
+import { Logo } from '@/components/Logo';
+import { Meter } from '@/components/Meter';
+import { PageHeader } from '@/components/PageHeader';
+import { SegmentedControl } from '@/components/SegmentedControl';
 import { Input } from '@/components/Input';
 import { PasswordInput } from '@/components/PasswordInput';
 import { Select } from '@/components/Select';
@@ -707,10 +714,191 @@ function ContrastAuditSection() {
   );
 }
 
+/* ---- added with the 2026-07-28 design pass (DESIGN.md §6.4) ---- */
+
+function PageHeaderSection() {
+  return (
+    <div className="pv-sheet__stack">
+      <div>
+        <p className="pv-sheet__component-name">
+          <code>&lt;PageHeader title description actions /&gt;</code>
+        </p>
+        <PageHeader
+          title="Overview"
+          description="3 items need your attention."
+          actions={
+            <SegmentedControl
+              label="Pool view (reference)"
+              segments={[
+                { value: 'healthy', label: 'Healthy' },
+                { value: 'problems', label: '3 problems' },
+                { value: 'allocation', label: 'Over-allocated' },
+              ]}
+              value="problems"
+              onChange={() => {}}
+            />
+          }
+        />
+      </div>
+      <div>
+        <p className="pv-sheet__component-name">Without actions</p>
+        <PageHeader title="Members" description="People who log into the household vault." />
+      </div>
+    </div>
+  );
+}
+
+function CardSection() {
+  return (
+    <div className="pv-sheet__card-row">
+      <Card label="Members" footer={<CardFooterLink to="/members">Manage members</CardFooterLink>}>
+        <p className="pv-sheet__demo-caption">
+          An eyebrow, a body, and a footer hand-off. The eyebrow is <code>&lt;SectionLabel /&gt;</code>, which also
+          stands alone above a group of cards.
+        </p>
+      </Card>
+      <Card>
+        <p className="pv-sheet__demo-caption">No eyebrow and no footer — the plain panel.</p>
+      </Card>
+      <Card label="With an aside" aside={<StatusPill tone="success">Healthy</StatusPill>}>
+        <p className="pv-sheet__demo-caption">The aside sits opposite the eyebrow on the same line.</p>
+      </Card>
+    </div>
+  );
+}
+
+function SegmentedControlSection() {
+  const segments = [
+    { value: 'healthy' as const, label: 'Healthy' },
+    { value: 'problems' as const, label: '3 problems' },
+    { value: 'allocation' as const, label: 'Over-allocated' },
+  ];
+  return (
+    <div className="pv-sheet__stack">
+      <p className="pv-sheet__component-name">
+        <code>&lt;SegmentedControl label segments value onChange /&gt;</code> — a <code>radiogroup</code>; arrow keys
+        move between segments and only the selected one is a tab stop.
+      </p>
+      <div className="pv-sheet__field-row">
+        <FieldDemo caption="First selected">
+          <SegmentedControl label="Reference A" segments={segments} value="healthy" onChange={() => {}} />
+        </FieldDemo>
+        <FieldDemo caption="Middle selected">
+          <SegmentedControl label="Reference B" segments={segments} value="problems" onChange={() => {}} />
+        </FieldDemo>
+        <FieldDemo caption="One segment unavailable">
+          <SegmentedControl
+            label="Reference C"
+            segments={[segments[0], { ...segments[1], label: '0 problems', disabled: true }, segments[2]]}
+            value="healthy"
+            onChange={() => {}}
+          />
+        </FieldDemo>
+      </div>
+    </div>
+  );
+}
+
+function GearIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+      <circle cx="9" cy="9" r="2.4" stroke="currentColor" strokeWidth="1.3" />
+      <path
+        d="M9 1.8v1.6M9 14.6v1.6M16.2 9h-1.6M3.4 9H1.8m11.1-5.1-1.1 1.1m-6.6 6.6-1.1 1.1m0-8.8 1.1 1.1m6.6 6.6 1.1 1.1"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+function IconButtonSection() {
+  return (
+    <div className="pv-sheet__field-row">
+      <FieldDemo caption='variant="outlined", size="md"'>
+        <IconButton label="Settings" icon={<GearIcon />} />
+      </FieldDemo>
+      <FieldDemo caption='variant="bare", size="sm"'>
+        <IconButton label="Settings" variant="bare" size="sm" icon={<GearIcon />} />
+      </FieldDemo>
+      <FieldDemo caption="Pressed (aria-pressed)">
+        <IconButton label="Settings" icon={<GearIcon />} aria-pressed="true" />
+      </FieldDemo>
+      <FieldDemo caption="Disabled">
+        <IconButton label="Settings" icon={<GearIcon />} disabled />
+      </FieldDemo>
+    </div>
+  );
+}
+
+function MeterSection() {
+  return (
+    <div className="pv-sheet__stack">
+      <p className="pv-sheet__component-name">
+        <code>&lt;Meter value tone size readout /&gt;</code> — one bar, one proportion. The quota bar and the
+        account cards are both built on it.
+      </p>
+      <div className="pv-sheet__meter-grid">
+        <Meter value={0.3} tone="accent" size="md" label="Reference, healthy" readout="30%" />
+        <Meter value={0.94} tone="warning" size="md" label="Reference, nearly full" readout="94%" />
+        <Meter value={1} tone="danger" size="md" label="Reference, over" readout="100%" />
+        <Meter value={0} tone="neutral" size="md" label="Reference, unreadable" readout="—" readoutTone="danger" />
+        <Meter value={0.45} tone="accent" size="sm" label="Reference, small" readout="45%" />
+        <Meter value={0.45} tone="accent" size="sm" label="Reference, no readout" />
+      </div>
+    </div>
+  );
+}
+
+function AttentionBannerSection() {
+  return (
+    <div className="pv-sheet__stack">
+      <p className="pv-sheet__component-name">
+        <code>&lt;AttentionBanner tone action /&gt;</code> — the tone sets the rail, the tint, the icon and the
+        action's colour. The icon repeats what the colour says, so tone is never the only signal.
+      </p>
+      <div className="pv-sheet__attention-stack">
+        <AttentionBanner tone="danger" action={{ label: 'Reconnect account', onClick: () => {} }}>
+          carol@example.com lost its Drive access. Files stored on this account are inaccessible until it is
+          reconnected.
+        </AttentionBanner>
+        <AttentionBanner tone="warning" action={{ label: 'Manage storage', onClick: () => {} }}>
+          bob@example.com is 94% full — 28.2 GB used of 30 GB. Uploads stop routing to this account once it reaches
+          capacity.
+        </AttentionBanner>
+        <AttentionBanner tone="info">
+          57 GB is promised to members, comfortably within the pool's 110 GB capacity.
+        </AttentionBanner>
+      </div>
+    </div>
+  );
+}
+
+function BrandSection() {
+  return (
+    <div className="pv-sheet__field-row">
+      <FieldDemo caption="Mark and wordmark">
+        <Logo />
+      </FieldDemo>
+      <FieldDemo caption="Mark only (the name stays in the accessibility tree)">
+        <Logo markOnly />
+      </FieldDemo>
+    </div>
+  );
+}
+
 const SECTIONS: { id: string; title: string; render: () => ReactNode }[] = [
+  { id: 'brand', title: 'Brand', render: BrandSection },
+  { id: 'page-header', title: 'Page header', render: PageHeaderSection },
+  { id: 'cards', title: 'Cards and section labels', render: CardSection },
   { id: 'buttons', title: 'Buttons', render: ButtonMatrix },
+  { id: 'icon-buttons', title: 'Icon buttons', render: IconButtonSection },
+  { id: 'segmented', title: 'Segmented control', render: SegmentedControlSection },
   { id: 'fields', title: 'Fields', render: FieldsSection },
   { id: 'pills', title: 'Status pills', render: PillsSection },
+  { id: 'attention', title: 'Attention banners', render: AttentionBannerSection },
+  { id: 'meters', title: 'Meters', render: MeterSection },
   { id: 'storage', title: 'Storage bar', render: StorageBarSection },
   { id: 'file-row', title: 'File row', render: FileRowSection },
   { id: 'folder-path', title: 'Folder path', render: FolderPathSection },
@@ -724,8 +912,8 @@ const SECTIONS: { id: string; title: string; render: () => ReactNode }[] = [
 /**
  * Screens.md Screen 16 — every reusable piece of PineVault, in every
  * condition, in both modes, laid out for reference rather than for display.
- * Not linked from Sidebar nav (Design.md §6.3 lists Files/Members/Accounts/
- * Health only) — this is a build-time reference, reached directly by URL.
+ * Not linked from Sidebar nav (Design.md §6.3 lists Overview/Members/Accounts/
+ * Files only) — this is a build-time reference, reached directly by URL.
  */
 export default function ComponentSheet() {
   const { theme, toggleTheme } = useTheme();

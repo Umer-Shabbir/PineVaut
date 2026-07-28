@@ -1,0 +1,81 @@
+/* Trash (DESIGN.md §4.6). Follows the file row's idiom rather than inventing a second list style —
+   it is the same objects, seen from a different place. Tokens only (DESIGN.md §6.7). */
+
+.pv-trash {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.pv-trash__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.pv-trash__row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-3) 0;
+}
+
+.pv-trash__row + .pv-trash__row {
+  border-top: 1px solid var(--border);
+}
+
+.pv-trash__icon {
+  display: flex;
+  color: var(--text-muted);
+}
+
+.pv-trash__identity {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.pv-trash__name {
+  color: var(--text);
+  font-size: var(--text-base);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pv-trash__meta {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.pv-trash__deadline {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+/* Always visible, not revealed on hover like a file row's actions. A file row's actions are things
+   you do often to something you can see; these are the two decisions this screen exists to offer, and
+   hiding either behind a hover is how a touch user ends up unable to restore anything. */
+.pv-trash__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+@media (max-width: 768px) {
+  .pv-trash__row {
+    grid-template-columns: auto minmax(0, 1fr);
+    row-gap: var(--space-2);
+  }
+
+  .pv-trash__deadline,
+  .pv-trash__actions {
+    grid-column: 2;
+  }
+}

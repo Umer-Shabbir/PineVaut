@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Navigate, useNavigate, useParams } from 'react-router';
 import { AppShell } from '@/components/AppShell';
 import { Button } from '@/components/Button';
+import { Card } from '@/components/Card';
 import { StatusPill } from '@/components/StatusPill';
 import { QuotaBar } from '@/components/QuotaBar';
 import { EmptyState } from '@/components/EmptyState';
@@ -16,7 +17,7 @@ import { formatBytes, formatRelativeTime, initials } from '@/lib/format';
 import * as membersApi from '@/api/members';
 import * as accountsApi from '@/api/accounts';
 import type { PoolAccount } from '@/types/accounts';
-import type { HouseholdMember, MemberActivityEntry } from '@/types/members';
+import type { HouseholdMember, MemberActivityEntry, MemberInvite } from '@/types/members';
 import './MemberDetail.css';
 
 function NoActivityIcon() {
@@ -76,7 +77,7 @@ export default function MemberDetail() {
   const [resetOpen, setResetOpen] = useState(false);
   const [resetSubmitting, setResetSubmitting] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
-  const [resetTempPassword, setResetTempPassword] = useState<string | null>(null);
+  const [resetInvite, setResetInvite] = useState<MemberInvite | null>(null);
 
   const [removeOpen, setRemoveOpen] = useState(false);
   const [removeSubmitting, setRemoveSubmitting] = useState(false);
@@ -159,7 +160,7 @@ export default function MemberDetail() {
 
   function openResetPassword() {
     setResetError(null);
-    setResetTempPassword(null);
+    setResetInvite(null);
     setResetOpen(true);
   }
 
@@ -168,9 +169,9 @@ export default function MemberDetail() {
     setResetSubmitting(true);
     setResetError(null);
     try {
-      const tempPassword = await membersApi.resetMemberPassword(member.id);
+      const invite = await membersApi.resetMemberPassword(member.id);
       setResetSubmitting(false);
-      setResetTempPassword(tempPassword);
+      setResetInvite(invite);
     } catch (err) {
       setResetSubmitting(false);
       setResetError(errorMessage(err));
@@ -179,7 +180,7 @@ export default function MemberDetail() {
 
   function handleResetDone() {
     setResetOpen(false);
-    setResetTempPassword(null);
+    setResetInvite(null);
     showToast('Reset password');
   }
 
@@ -233,13 +234,15 @@ export default function MemberDetail() {
       {loadState === 'loading' && <p>Loading…</p>}
 
       {loadState === 'error' && (
-        <EmptyState
-          tone="error"
-          icon={<NoActivityIcon />}
-          title="Couldn't load this member"
-          description="Something went wrong on our end. Check your connection and try again."
-          action={{ label: 'Try again', onClick: retryLoad }}
-        />
+        <Card>
+          <EmptyState
+            tone="error"
+            icon={<NoActivityIcon />}
+            title="Couldn't load this member"
+            description="Something went wrong on our end. Check your connection and try again."
+            action={{ label: 'Try again', onClick: retryLoad }}
+          />
+        </Card>
       )}
 
       {loadState === 'loaded' && member && (
@@ -266,9 +269,7 @@ export default function MemberDetail() {
             </Button>
           </header>
 
-          <section className="pv-member-detail__card">
-            <h2 className="pv-member-detail__card-title">Storage</h2>
-
+          <Card label="Storage" className="pv-member-detail__card">
             <div className="pv-member-detail__stats">
               <div className="pv-member-detail__stat">
                 <p className="pv-member-detail__stat-label">Used</p>
@@ -296,10 +297,9 @@ export default function MemberDetail() {
               serverError={allowanceError}
               onSave={handleSaveAllowance}
             />
-          </section>
+          </Card>
 
-          <section className="pv-member-detail__card">
-            <h2 className="pv-member-detail__card-title">Recent activity</h2>
+          <Card label="Recent activity" className="pv-member-detail__card">
             {activity.length === 0 ? (
               <EmptyState
                 icon={<NoActivityIcon />}
@@ -313,10 +313,9 @@ export default function MemberDetail() {
                 ))}
               </ul>
             )}
-          </section>
+          </Card>
 
-          <section className="pv-member-detail__card">
-            <h2 className="pv-member-detail__card-title">Access</h2>
+          <Card label="Access" className="pv-member-detail__card">
             <dl className="pv-member-detail__facts">
               <div className="pv-member-detail__fact">
                 <dt>Role</dt>
@@ -330,7 +329,7 @@ export default function MemberDetail() {
             <Button variant="secondary" size="sm" onClick={openResetPassword}>
               Reset password
             </Button>
-          </section>
+          </Card>
         </div>
       )}
 
@@ -341,7 +340,7 @@ export default function MemberDetail() {
             memberName={member.displayName}
             submitting={resetSubmitting}
             serverError={resetError}
-            tempPassword={resetTempPassword}
+            invite={resetInvite}
             onConfirm={handleConfirmReset}
             onDone={handleResetDone}
             onCancel={handleCancelReset}

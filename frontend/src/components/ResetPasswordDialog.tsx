@@ -1,14 +1,15 @@
 import { Button } from '@/components/Button';
 import { Dialog } from '@/components/Dialog';
 import { FormBanner } from '@/components/FormBanner';
-import { TempPasswordReveal } from '@/components/TempPasswordReveal';
+import { InviteLinkReveal } from '@/components/InviteLinkReveal';
+import type { MemberInvite } from '@/types/members';
 
 interface ResetPasswordDialogProps {
   open: boolean;
   memberName: string;
   submitting?: boolean;
   serverError?: string | null;
-  tempPassword: string | null;
+  invite: MemberInvite | null;
   onConfirm: () => void;
   onDone: () => void;
   onCancel: () => void;
@@ -17,33 +18,34 @@ interface ResetPasswordDialogProps {
 const TITLE_ID = 'pv-reset-password-title';
 
 /**
- * Screens.md Screen 13 — the reset-password row action. The screen names the
- * action without laying out its own dialog, saying only that it reuses the
- * same one-time temporary-password handover described for adding a member
- * (part two, once created). So this single Dialog instance covers a confirm
- * step (tempPassword is null) and, once the parent page has simulated the
- * reset, the identical reveal step from AddMemberDialog (tempPassword is set)
- * — Close is the only way out of that state.
+ * Screens.md Screen 13 — the reset-password row action. The screen names the action without laying out its
+ * own dialog, saying only that it reuses the same one-time handover described for adding a member (part
+ * two, once created). So this single Dialog instance covers a confirm step (`invite` is null) and, once the
+ * server has done it, the identical reveal step from AddMemberDialog — Close is the only way out of that
+ * state.
+ *
+ * The confirm copy says the two things that are actually true of the reset now: the old password stops
+ * working straight away, and any invite already outstanding is cancelled by this one.
  */
 export function ResetPasswordDialog({
   open,
   memberName,
   submitting = false,
   serverError = null,
-  tempPassword,
+  invite,
   onConfirm,
   onDone,
   onCancel,
 }: ResetPasswordDialogProps) {
   return (
-    <Dialog open={open} onClose={tempPassword ? onDone : onCancel} labelledBy={TITLE_ID}>
-      {tempPassword ? (
+    <Dialog open={open} onClose={invite ? onDone : onCancel} labelledBy={TITLE_ID}>
+      {invite ? (
         <>
           <h2 className="pv-dialog__title" id={TITLE_ID}>
-            Temporary password for {memberName}
+            New invite link for {memberName}
           </h2>
           <div className="pv-dialog__body">
-            <TempPasswordReveal memberName={memberName} tempPassword={tempPassword} />
+            <InviteLinkReveal memberName={memberName} inviteUrl={invite.url} expiresAt={invite.expiresAt} />
           </div>
           <div className="pv-dialog__footer">
             <Button type="button" size="sm" onClick={onDone}>
@@ -57,8 +59,8 @@ export function ResetPasswordDialog({
             Reset password for {memberName}?
           </h2>
           <p className="pv-dialog__description">
-            They'll need a new temporary password to log in again, and their old one stops working
-            immediately.
+            Their current password stops working immediately, and you'll get a link to send them so they can
+            choose a new one. Any invite link they already have stops working too.
           </p>
           {serverError && (
             <div className="pv-dialog__body">

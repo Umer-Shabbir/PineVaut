@@ -23,7 +23,23 @@ export interface UploadRefusal {
   remainingBytes?: number;
   /** Which limit ran out: the admin-set account allowance, or the member's cap on this space. */
   scope?: 'account' | 'space';
+  /**
+   * On `NAME_TAKEN`: what is already sitting there. The tray offers Replace when it is a file, and
+   * only says "pick another name" when it is a folder — replacing a folder with a file would trash a
+   * whole subtree, which no upload dialog should do by accident.
+   */
+  existingNodeId?: string;
+  existingIsFile?: boolean;
 }
+
+/**
+ * What to do about a file of that name already being there (DESIGN.md §4.6).
+ *
+ * Defaults to `reject` everywhere, and `replace` is only ever sent because the member pressed the
+ * button — the server treats an absent value as `reject` for the same reason, so a client cannot
+ * destroy something it never mentioned by omitting a field.
+ */
+export type UploadConflictPolicy = 'reject' | 'replace';
 
 export interface UploadHandle {
   pause: () => void;
@@ -36,6 +52,8 @@ export interface StartUploadOptions {
   file: File;
   spaceId: string;
   parentId: string | null;
+  /** Omitted means `reject`; the tray passes `replace` only when the member chose it. */
+  onConflict?: UploadConflictPolicy;
   onProgress: (bytesSent: number, bytesTotal: number) => void;
   onAccepted: (result: UploadAccepted) => void;
   onFailed: (refusal: UploadRefusal) => void;
@@ -55,6 +73,8 @@ function readRefusal(error: Error | tus.DetailedError): UploadRefusal {
           requiredBytes: typeof envelope.requiredBytes === 'number' ? envelope.requiredBytes : undefined,
           remainingBytes: typeof envelope.remainingBytes === 'number' ? envelope.remainingBytes : undefined,
           scope: envelope.scope === 'space' || envelope.scope === 'account' ? envelope.scope : undefined,
+          existingNodeId: typeof envelope.existingNodeId === 'string' ? envelope.existingNodeId : undefined,
+          existingIsFile: typeof envelope.existingIsFile === 'boolean' ? envelope.existingIsFile : undefined,
         };
       }
     } catch {
@@ -72,6 +92,7 @@ export function startUpload({
   file,
   spaceId,
   parentId,
+  onConflict = 'reject',
   onProgress,
   onAccepted,
   onFailed,
@@ -81,12 +102,27 @@ export function startUpload({
     chunkSize: TRANSFER_CHUNK_BYTES,
     retryDelays: [0, 1000, 3000, 5000],
     removeFingerprintOnSuccess: true,
+    // A replacing upload must not resume a rejected one's session. tus fingerprints by file identity
+    // and endpoint, so without this the retry-as-Replace would find the previous attempt's cached
+    // URL — an upload the server already refused — and try to continue it instead of creating a new
+    // one carrying the new metadata.
+    fingerprint: async (input) =>
+      [
+        'pinevault',
+        spaceId,
+        parentId ?? 'root',
+        onConflict,
+        file.name,
+        String(input.size ?? file.size),
+        String(file.lastModified),
+      ].join('/'),
     metadata: {
       spaceId,
       // tus metadata values are strings; the backend reads an empty one as "the space root".
       parentId: parentId ?? '',
       filename: file.name,
       filetype: file.type,
+      onConflict,
     },
     // The session travels as a cookie and the API may be on another origin in production
     // (ARCHITECTURE.md §9). tus-js-client has no `withCredentials` option, so it is set on the

@@ -109,7 +109,7 @@
 .pv-spaces__track {
   display: block;
   height: 3px;
-  border-radius: 999px;
+  border-radius: var(--radius-full);
   background: var(--sunken);
   overflow: hidden;
 }
@@ -117,7 +117,7 @@
 .pv-spaces__fill {
   display: block;
   height: 100%;
-  border-radius: 999px;
+  border-radius: var(--radius-full);
   transition: width var(--duration-fast) var(--ease-standard);
 }
 

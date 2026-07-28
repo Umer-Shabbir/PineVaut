@@ -142,6 +142,10 @@ pnpm test         # unit/integration tests
 pnpm db:generate  # generate Drizzle migration from schema changes
 pnpm db:migrate   # apply migrations
 pnpm db:seed      # create/confirm the admin account from ADMIN_* env vars (idempotent)
+pnpm db:restore-metadata <file.pvbak>
+                  # restore a sealed metadata backup into a fresh, empty, migrated database.
+                  #   ARCHITECTURE.md §6, §9 "Restoring from a metadata backup". Refuses a database
+                  #   that already holds any of the data it would write.
 ```
 
 `pnpm db:seed` is the only way an `admin` comes into existence (`DESIGN.md` §8, `ARCHITECTURE.md` §5) — self-signup always produces a `member`. It is safe to re-run and never overwrites an existing password.

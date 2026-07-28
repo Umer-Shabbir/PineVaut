@@ -26,8 +26,8 @@ export default defineConfig({
         // Matches the light `--bg` token and the theme-color meta in index.html. Deliberately the quiet
         // surface rather than the accent: DESIGN.md §6.1 asks for calm chrome and one restrained accent,
         // and the accent already carries the icon.
-        theme_color: '#F8FAF9',
-        background_color: '#F8FAF9',
+        theme_color: '#F4F5F7',
+        background_color: '#F4F5F7',
         display: 'standalone',
         start_url: '/files',
         scope: '/',

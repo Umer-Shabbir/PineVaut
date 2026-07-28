@@ -1,0 +1,425 @@
+// Operator-tunable settings (ARCHITECTURE.md §11, DESIGN.md §4.6) — the registry, the cache, and the
+// only writer.
+//
+// Before this existed, every knob in the system was a constant in a source file or an environment
+// variable: the replica count, the chunk size, how long an abandoned upload holds a member's quota,
+// what a self-signed-up member starts with, how hard the Drive client retries, how fast a password can
+// be guessed at. The admin's levers were per-member quota and four account actions, and nothing else.
+//
+// Three properties this module exists to hold:
+//
+//   1. **The registry is the source of truth for what is tunable.** Names, types, bounds, units and
+//      defaults live here in one table, so a new knob is one entry rather than a column, a migration
+//      and a validator. `src/db/schema.ts` `settings` stores only the values moved off default.
+//   2. **A bad value can never reach a consumer.** Every read goes through the same clamp/parse as
+//      every write, so a row hand-edited in the database can't make the allocator ask for -1 replicas.
+//      Out-of-range is treated as absent (AGENTS.md §12 "fail safe"), not coerced silently.
+//   3. **No secret is ever a setting.** Keys, tokens and connection strings stay in the environment
+//      (AGENTS.md §2 #6). What lives here is operational policy — all of it safe to show an admin.
+import { eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { settings } from '@/db/schema';
+import { BadRequestError, summarizeError } from '@/lib/errors';
+
+const MiB = 1024 ** 2;
+const GiB = 1024 ** 3;
+const HOUR_MS = 60 * 60 * 1000;
+
+/**
+ * How a value is presented and edited. The frontend renders by this rather than by guessing from the
+ * key name, so a new setting needs no frontend change to become editable.
+ */
+export type SettingUnit = 'bytes' | 'milliseconds' | 'minutes' | 'days' | 'count';
+
+export interface SettingDefinition {
+  /** Which card it appears under on the admin Settings screen. */
+  group: 'redundancy' | 'uploads' | 'members' | 'maintenance' | 'security';
+  label: string;
+  /** One sentence stating the consequence of moving it, shown under the field. */
+  help: string;
+  unit: SettingUnit;
+  default: number;
+  min: number;
+  max: number;
+  /**
+   * Set when a change only affects work that starts after it. Surfaced in the UI so nobody expects a
+   * chunk-size change to reshape files already in the pool.
+   */
+  appliesToNewWorkOnly?: boolean;
+}
+
+/**
+ * Every tunable in the system, and the only place the numbers live.
+ *
+ * The bounds are not decoration — each one is a documented constraint from the three docs, and the
+ * comment says which. A setting whose range is unbounded is a setting that can take the pool down.
+ */
+export const SETTING_DEFINITIONS = {
+  /**
+   * ARCHITECTURE.md §7 phase 1: each chunk on that many *different* Google accounts.
+   *
+   * **The floor is 2 and stays 2.** §7's guarantee is that losing one whole account is survivable; at
+   * 1 a file is stored but not survivable, which is precisely the "looks stored but isn't" state
+   * `placeChunk` refuses to create. Making that reachable from a text field would void the guarantee
+   * from the admin screen rather than from a code change, which is worse, not better. Raising it is
+   * safe and gradual: `rebuild-scan` fills the new copies in over subsequent passes.
+   */
+  replicaCount: {
+    group: 'redundancy',
+    label: 'Copies of every file',
+    help: 'Each piece of every file is kept on this many different Drives. Raising it takes effect gradually, as maintenance fills in the extra copies. The pool needs at least this many Drives with room or uploads are refused.',
+    unit: 'count',
+    default: 2,
+    min: 2,
+    max: 6,
+  },
+
+  /**
+   * **Headroom left on every pooled Drive** (ARCHITECTURE.md §4 `google_accounts`, §7).
+   *
+   * A pooled Drive is usually somebody's *own* Drive — `used_bytes` starts at their photos and their
+   * documents, read from `about.get` at link time, and grows from there as we charge chunk copies to it
+   * (§4 states this outright). Without a reserve the allocator will happily fill a family member's
+   * personal Drive to its last byte, at which point their own Google account stops working: no Gmail
+   * attachments, no Docs, no photo backup. PineVault would have wedged a Drive it was only ever lent.
+   *
+   * Absolute bytes rather than a percentage, deliberately: a percentage of a 15 GiB Drive and of a 2 TiB
+   * Drive mean wildly different things, and what an owner actually means is "leave me a couple of gigs".
+   *
+   * The default is **0**, which is the behaviour every deployment has today — the registry's rule is
+   * that every default is the value the code already used (§11), so switching this on is the admin's
+   * choice rather than something a deploy changes underneath a full pool. The ceiling is deliberately
+   * generous: reserving more than the pool has simply means uploads are refused, which is the same
+   * plain-language refusal a genuinely full pool already gives.
+   */
+  driveReserveBytes: {
+    group: 'redundancy',
+    label: 'Leave free on every Drive',
+    help: "Space PineVault will never use on any pooled Drive, so a member's own Google account keeps room to work. It applies to each Drive separately. Raising it above what a Drive has left simply stops new copies going there.",
+    unit: 'bytes',
+    default: 0,
+    min: 0,
+    max: 512 * GiB,
+  },
+
+  /**
+   * ARCHITECTURE.md §6: "large enough that a big file isn't thousands of Drive round-trips, small
+   * enough that a few in flight still fit the 512 MB the free web tier gives us".
+   *
+   * The ceiling is that sentence, not a guess: the upload job holds one chunk's plaintext and its
+   * ciphertext at once, in the same process that is serving HTTP (§9). Existing chunks keep their own
+   * size — `chunks.size_bytes` is per row — so this only shapes future uploads.
+   */
+  chunkSizeBytes: {
+    group: 'uploads',
+    label: 'Piece size',
+    help: 'How much of a file goes into each encrypted piece. Larger means fewer round trips to Google and more memory per upload. Files already stored keep the size they were split at.',
+    unit: 'bytes',
+    default: 8 * MiB,
+    min: 1 * MiB,
+    max: 32 * MiB,
+    appliesToNewWorkOnly: true,
+  },
+
+  /**
+   * ARCHITECTURE.md §8 `reservation-sweep`: "long enough not to punish the case tus exists for, short
+   * enough that an abandoned upload doesn't quietly hold someone's quota for a week". Both ends of
+   * that sentence are now the admin's to choose between.
+   */
+  uploadExpiryMs: {
+    group: 'uploads',
+    label: 'Give up on an unfinished upload after',
+    help: "An upload that stops partway keeps holding room in the member's allowance until this passes. Longer is kinder to bad connections; shorter frees the space sooner.",
+    unit: 'milliseconds',
+    default: 24 * HOUR_MS,
+    min: 1 * HOUR_MS,
+    max: 14 * 24 * HOUR_MS,
+  },
+
+  /**
+   * DESIGN.md §8: what a self-signed-up member starts with. Decided as 5 GiB on 2026-07-27 and stated
+   * there to be the admin's to change "at any time from Screen 13 or 14" — which was true only for a
+   * member who already existed. This is the same decision for the ones who don't yet.
+   *
+   * A floor of 0 is deliberate and useful: it makes public signup effectively read-only until the
+   * admin grants an allowance, without closing `/signup` (which §8 decided to keep).
+   */
+  defaultMemberQuotaBytes: {
+    group: 'members',
+    label: 'Allowance for a new member',
+    help: 'What someone who signs themselves up starts with. Set it to zero to make new signups wait for you to grant an allowance. Existing members are unaffected.',
+    unit: 'bytes',
+    default: 5 * GiB,
+    min: 0,
+    max: 2048 * GiB,
+    appliesToNewWorkOnly: true,
+  },
+
+  /**
+   * Golden rule §2 #8: every Google-bound call tolerates rate limiting with backoff + retry. How many
+   * attempts that is was 4 in `src/drive/client.ts`. The backoff is exponential from 500 ms, so 8
+   * attempts is roughly a minute of patience on one call — the ceiling is there because the upload
+   * queue runs one job at a time (§9) and a stuck call blocks the ones behind it.
+   */
+  driveRetryMaxAttempts: {
+    group: 'maintenance',
+    label: 'Retries when Google is busy',
+    help: 'How many times a single call to Google is retried before giving up. Each retry waits about twice as long as the one before it.',
+    unit: 'count',
+    default: 4,
+    min: 1,
+    max: 8,
+  },
+
+  /**
+   * ARCHITECTURE.md §5 "Brute-force limits": 10 attempts per 60 s on `/sign-in/email` and
+   * `/sign-up/email`, chosen against a household of 2–6 people where nobody legitimately types a
+   * password ten times a minute.
+   *
+   * The ceiling is 100 because that is better-auth's own blanket default, and a household that needs
+   * more than that has a different problem than a rate limit.
+   */
+  signInAttemptsPerMinute: {
+    group: 'security',
+    label: 'Sign-in attempts allowed per minute',
+    help: 'How many times a password can be tried from one address each minute before it starts refusing. Counts sign-ups too. Lower is safer; too low locks out someone with a typo.',
+    unit: 'count',
+    default: 10,
+    min: 3,
+    max: 100,
+  },
+
+  /**
+   * DESIGN.md §4.6: how long a deleted file stays recoverable before `trash-purge` removes it for good.
+   *
+   * Trashed files keep counting against the member's allowance (that decision is recorded in §4.6), so
+   * this is a trade between "how long is undo" and "how long does a delete take to give space back".
+   * The member can always empty their own trash to have it back immediately.
+   */
+  trashRetentionDays: {
+    group: 'uploads',
+    label: 'Keep deleted files for',
+    help: 'A deleted file waits in Trash for this long and can be restored at any time. After that maintenance removes it for good. Deleted files keep using the allowance until then.',
+    unit: 'days',
+    default: 30,
+    min: 1,
+    max: 365,
+  },
+
+  /**
+   * **How many chunks each integrity pass reads back and checks properly** (ARCHITECTURE.md §8
+   * `integrity-scan`).
+   *
+   * The presence check asks Google whether a file exists, which is cheap and covers the failure it was
+   * built for. It cannot see a copy that is *present and unreadable*, and every redundancy figure in the
+   * product would keep reporting that file as healthy — so a sample per pass is downloaded, decrypted and
+   * checked against `chunks.checksum`.
+   *
+   * This is the one maintenance task that spends real bandwidth: each chunk is up to `chunkSizeBytes`
+   * pulled from Google on a 512 MB instance that is also serving HTTP (§9). Hence a small default — a
+   * few chunks every few minutes still works through an entire household's vault in days, and the pool
+   * is checked continuously rather than never. **0 turns it off** and leaves the presence check running.
+   */
+  integrityDeepVerifyPerRun: {
+    group: 'maintenance',
+    label: 'Files fully checked each pass',
+    help: 'How many pieces maintenance downloads and checks byte for byte each time it runs, rather than just asking Google whether they are still there. Higher is more thorough and uses more bandwidth. Zero checks only that pieces exist.',
+    unit: 'count',
+    default: 2,
+    min: 0,
+    max: 25,
+  },
+
+  /**
+   * **Dated copies of the metadata backup to keep in each pooled Drive** (ARCHITECTURE.md §6 "Backing
+   * up the other half of the key", §9 "Restoring from a metadata backup").
+   *
+   * Losing the Neon database loses every file even with `MASTER_ENCRYPTION_KEY` safely backed up, because
+   * each chunk's IV and HKDF salt live in `chunks` (§6). The backup closes that, and it is downloadable
+   * by the admin at any time regardless of this setting.
+   *
+   * **0 — the default — means nothing is ever written into the pool**, and that is deliberate rather
+   * than timid. A dump sealed under the master key and stored on the Drives makes "the master key plus
+   * Drive access" sufficient to reconstruct the whole vault, which it is not today: §6's promise is that
+   * a leaked Drive token, or Google itself, is a non-event *because the rows are elsewhere*. Turning this
+   * on trades that for a recovery path that needs nobody to remember anything. It is the household's
+   * trade to make knowingly, which is why it is off until an admin sets it (decided with the user,
+   * 2026-07-28).
+   */
+  metadataBackupCopies: {
+    group: 'maintenance',
+    label: 'Backup copies kept in the pool',
+    help: 'How many dated copies of the recovery file to keep on each pooled Drive, so the vault can be rebuilt from the Drives and your master key alone. Zero keeps it out of the pool entirely — you download it yourself instead. Anything above zero means your master key plus access to a Drive is enough to read everything.',
+    unit: 'count',
+    default: 0,
+    min: 0,
+    max: 10,
+  },
+
+  /**
+   * How long maintenance may go unheard from before the Overview says so (ARCHITECTURE.md §8).
+   *
+   * The pinger runs "every few minutes" (§9) but the instance idle-sleeps and the free scheduler is
+   * best-effort, so this has to tolerate a gap without crying wolf. The default of 6 hours is well
+   * inside the window in which anything here matters — nothing on this queue is urgent — while still
+   * catching the case this setting exists for, which is a pinger that was never set up or has been
+   * quietly failing for weeks.
+   */
+  maintenanceStaleAfterMinutes: {
+    group: 'maintenance',
+    label: 'Warn if maintenance goes quiet for',
+    help: 'The Overview raises a warning when the scheduled maintenance has not reported in for this long. It does not make maintenance run — that is the external scheduler’s job.',
+    unit: 'minutes',
+    default: 6 * 60,
+    min: 15,
+    max: 30 * 24 * 60,
+  },
+} as const satisfies Record<string, SettingDefinition>;
+
+export type SettingKey = keyof typeof SETTING_DEFINITIONS;
+
+export const SETTING_KEYS = Object.keys(SETTING_DEFINITIONS) as SettingKey[];
+
+export function isSettingKey(key: string): key is SettingKey {
+  return Object.prototype.hasOwnProperty.call(SETTING_DEFINITIONS, key);
+}
+
+/**
+ * In-process cache of what has been written.
+ *
+ * A cache is worth having because these are read on hot paths — `replicaCount` is consulted per chunk
+ * placement and per rebuild candidate — and this is a single process (ARCHITECTURE.md §9), so there is
+ * no second instance whose cache could go stale behind this one's. It is invalidated on write and
+ * rebuilt from one query; a cold start (which this tier does often) simply reloads it.
+ */
+let cache: Map<SettingKey, number> | null = null;
+
+/** Drops the cache. Exported for the tests, which change settings underneath a running module. */
+export function invalidateSettingsCache(): void {
+  cache = null;
+}
+
+/**
+ * Reads a stored value, or `null` if it isn't usable.
+ *
+ * Out-of-range and unparseable are both treated as absent rather than clamped. Clamping would let a
+ * row that says 40 quietly behave as 6 with nothing to indicate the disagreement; falling back to the
+ * documented default at least behaves the way the docs say it does (AGENTS.md §12 "fail safe").
+ */
+function parseStored(key: SettingKey, raw: string): number | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== 'number' || !Number.isFinite(parsed)) return null;
+  return withinBounds(key, parsed) ? parsed : null;
+}
+
+function withinBounds(key: SettingKey, value: number): boolean {
+  const definition = SETTING_DEFINITIONS[key];
+  return Number.isInteger(value) && value >= definition.min && value <= definition.max;
+}
+
+async function load(): Promise<Map<SettingKey, number>> {
+  if (cache) return cache;
+
+  const next = new Map<SettingKey, number>();
+  try {
+    for (const row of await db.select().from(settings)) {
+      if (!isSettingKey(row.key)) continue;
+      const value = parseStored(row.key, row.value);
+      if (value !== null) next.set(row.key, value);
+    }
+  } catch (err) {
+    // Every consumer of this module has a documented default, so a database that can't answer must not
+    // take the upload path down with it — it degrades to the defaults, which is what the system did
+    // before this table existed. Logged once per cold cache rather than per read.
+    // `summarizeError` rather than the message alone: Drizzle's own message is only ever
+    // "Failed query: …", and the reason — an unapplied migration, a refused connection — is on `cause`
+    // (src/lib/errors.ts). Without the chain this warning named the symptom and never the cause.
+    console.warn('Could not read settings; using defaults.', summarizeError(err));
+    return next;
+  }
+
+  cache = next;
+  return next;
+}
+
+/** One setting, honouring the stored value if there is a usable one and the default otherwise. */
+export async function getSetting(key: SettingKey): Promise<number> {
+  return (await load()).get(key) ?? SETTING_DEFINITIONS[key].default;
+}
+
+export interface SettingView {
+  key: SettingKey;
+  value: number;
+  isDefault: boolean;
+  definition: SettingDefinition;
+}
+
+/** Every setting with its current value — what the admin Settings screen renders. */
+export async function listSettings(): Promise<SettingView[]> {
+  const stored = await load();
+  return SETTING_KEYS.map((key) => {
+    const value = stored.get(key);
+    return {
+      key,
+      value: value ?? SETTING_DEFINITIONS[key].default,
+      isDefault: value === undefined,
+      definition: SETTING_DEFINITIONS[key],
+    };
+  });
+}
+
+/**
+ * Writes one or more settings, all or nothing.
+ *
+ * Validated against the registry before anything is written, and rejected — rather than clamped — when
+ * out of range, so the number the admin is shown afterwards is always the number they typed. The
+ * message names the bounds, because a refusal that doesn't say what would have been accepted is a dead
+ * end (DESIGN.md §6.5).
+ */
+export async function updateSettings(
+  changes: Partial<Record<SettingKey, number>>,
+  updatedBy: string,
+): Promise<SettingView[]> {
+  const entries = Object.entries(changes) as [SettingKey, number][];
+
+  for (const [key, value] of entries) {
+    if (!isSettingKey(key)) throw new BadRequestError(`There is no setting called "${key}".`);
+    if (!withinBounds(key, value)) {
+      const { label, min, max } = SETTING_DEFINITIONS[key];
+      throw new BadRequestError(`"${label}" has to be a whole number between ${min} and ${max}.`);
+    }
+  }
+
+  if (entries.length > 0) {
+    await db.transaction(async (tx) => {
+      for (const [key, value] of entries) {
+        await tx
+          .insert(settings)
+          .values({ key, value: JSON.stringify(value), updatedBy, updatedAt: new Date() })
+          .onConflictDoUpdate({
+            target: settings.key,
+            set: { value: JSON.stringify(value), updatedBy, updatedAt: new Date() },
+          });
+      }
+    });
+    invalidateSettingsCache();
+  }
+
+  return listSettings();
+}
+
+/**
+ * Puts a setting back to the registry's default by deleting its row rather than writing the default
+ * into it. That is what keeps a default changeable in code later without a data migration hunting for
+ * rows that happen to equal the old one.
+ */
+export async function resetSetting(key: SettingKey): Promise<SettingView[]> {
+  await db.delete(settings).where(eq(settings.key, key));
+  invalidateSettingsCache();
+  return listSettings();
+}

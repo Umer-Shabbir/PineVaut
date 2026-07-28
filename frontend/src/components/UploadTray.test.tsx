@@ -45,6 +45,7 @@ function renderTray(items: UploadItem[], collapsed = false) {
     onResume: vi.fn(),
     onCancel: vi.fn(),
     onRetry: vi.fn(),
+    onReplace: vi.fn(),
   };
   const result = render(<UploadTray items={items} collapsed={collapsed} {...handlers} />);
   return { ...handlers, ...result };
@@ -121,6 +122,48 @@ describe('a refused upload', () => {
   });
 });
 
+/**
+ * The name clash is a *question*, not a failure (DESIGN.md §4.6). Uploading a new version of a file
+ * used to mean deleting the old one first; Replace makes it one act, and the row has to say what
+ * happens to what is already there — an undo the member can't see isn't one they'll trust.
+ */
+describe('a name that is already taken', () => {
+  it('offers Replace and says the old file goes to the trash', () => {
+    const { onReplace } = renderTray([
+      item({ id: 'a', name: 'budget.xlsx', status: 'name-taken', existingIsFile: true }),
+    ]);
+
+    const text = rowTextFor('budget.xlsx');
+    expect(text).toContain('already has this name');
+    // The consequence, in the row itself rather than behind a confirmation dialog.
+    expect(text).toMatch(/moves to your trash/);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Replace' }));
+    expect(onReplace).toHaveBeenCalledWith('a');
+  });
+
+  it('offers no Replace when a folder is in the way', () => {
+    renderTray([item({ id: 'a', name: 'budget.xlsx', status: 'name-taken', existingIsFile: false })]);
+
+    // Replacing a folder with a file would trash everything inside it to make room for one file. The
+    // server refuses it outright; the tray must not appear to offer it either.
+    expect(screen.queryByRole('button', { name: 'Replace' })).toBeNull();
+    expect(rowTextFor('budget.xlsx')).toContain('Rename the file');
+  });
+
+  it('is left out of the batch summary, like a refusal', () => {
+    renderTray([
+      item({ id: 'a', name: 'moving.bin', sizeBytes: 100 * MIB, status: 'finished' }),
+      item({ id: 'b', name: 'clash.bin', sizeBytes: 900 * MIB, status: 'name-taken' }),
+    ]);
+
+    // An unanswered question is not a transfer in progress; counting it would leave "1 of 2" stuck
+    // forever and claim 900 MB was still on its way.
+    expect(screen.getByText(/1 of 1 files/)).toBeTruthy();
+    expect(screen.getByText(/0 B remaining/)).toBeTruthy();
+  });
+});
+
 describe('the rest of the tray', () => {
   it('shows nothing at all when there is nothing to report', () => {
     const { container } = render(
@@ -133,6 +176,7 @@ describe('the rest of the tray', () => {
         onResume={vi.fn()}
         onCancel={vi.fn()}
         onRetry={vi.fn()}
+        onReplace={vi.fn()}
       />,
     );
 

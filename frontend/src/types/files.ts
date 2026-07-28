@@ -21,6 +21,24 @@ export interface FileNode {
   mimeType?: string;
 }
 
+/**
+ * One thing the member deleted, as the trash lists it (DESIGN.md §4.6).
+ *
+ * One entry per *act*, not per row: a folder deleted with fifty files in it is one thing they did and
+ * one thing they can undo, so the server returns only the trash roots and rolls the contents up into
+ * the two figures below.
+ */
+export interface TrashEntry {
+  node: FileNode;
+  deletedAt: string;
+  /** Files inside it, itself included if it is one. */
+  fileCount: number;
+  /** What it is still holding — and still being charged for, until it is purged. */
+  sizeBytes: number;
+  /** When maintenance will remove it for good, from the household's retention setting. */
+  purgeAfter: string;
+}
+
 export type SortField = 'name' | 'sizeBytes' | 'modifiedAt';
 export type SortDirection = 'asc' | 'desc';
 

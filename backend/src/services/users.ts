@@ -7,6 +7,17 @@ import { db } from '@/db';
 import { nodes, users } from '@/db/schema';
 import { UnauthorizedError, fromBetterAuthError } from '@/lib/errors';
 
+/**
+ * What this member is using, against their allowance.
+ *
+ * **Trashed files are counted, on purpose** (DESIGN.md §4.6). There is no `deleted_at` filter here and
+ * there must not be one: a file in the trash is still on the pooled Drives, still costing the pool the
+ * space, and still restorable — so the usage bar counts it and the Trash screen says why. Excluding it
+ * would show space that isn't free, and would make a restore something that can be refused for lack of
+ * room, which stops trash being a reliable undo.
+ *
+ * The one thing not counted is a node left in `error` by a failed upload, which holds nothing.
+ */
 export async function getUsedBytes(ownerUserId: string): Promise<number> {
   const [row] = await db
     .select({ total: sql<string>`coalesce(sum(${nodes.sizeBytes}), 0)` })

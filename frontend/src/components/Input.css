@@ -50,7 +50,7 @@
 
 .pv-field__input--error:focus-visible,
 .pv-field__input--error:focus {
-  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--danger), 0 0 0 7px rgba(180, 35, 24, 0.2);
+  box-shadow: var(--focus-ring-danger);
 }
 
 .pv-field__hint {

@@ -46,7 +46,7 @@
 .pv-file-table__sort-btn:focus-visible {
   outline: none;
   box-shadow: var(--focus-ring);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
 }
 
 .pv-file-table__sort-icon {

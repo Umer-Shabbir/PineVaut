@@ -16,7 +16,8 @@
     "test": "vitest run",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
-    "db:seed": "tsx src/db/seed.ts"
+    "db:seed": "tsx src/db/seed.ts",
+    "db:restore-metadata": "tsx src/db/restoreMetadata.ts"
   },
   "dependencies": {
     "@tus/file-store": "^2.1.0",

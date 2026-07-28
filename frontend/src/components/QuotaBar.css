@@ -4,32 +4,6 @@
   gap: var(--space-2);
 }
 
-.pv-quota__track {
-  height: 6px;
-  border-radius: var(--radius-full);
-  background: var(--sunken);
-  border: 1px solid var(--border);
-  overflow: hidden;
-}
-
-.pv-quota__fill {
-  height: 100%;
-  border-radius: var(--radius-full);
-  transition: width var(--duration-standard) var(--ease-standard);
-}
-
-.pv-quota__fill--accent {
-  background: var(--accent);
-}
-
-.pv-quota__fill--warning {
-  background: var(--warning);
-}
-
-.pv-quota__fill--danger {
-  background: var(--danger);
-}
-
 .pv-quota__label {
   margin: 0;
   font-size: var(--text-xs);

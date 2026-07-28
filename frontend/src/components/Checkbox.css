@@ -39,7 +39,7 @@
 .pv-checkbox__input:checked ~ .pv-checkbox__box {
   background: var(--accent);
   border-color: var(--accent);
-  color: #ffffff;
+  color: var(--accent-on);
 }
 
 .pv-checkbox__input:focus-visible ~ .pv-checkbox__box {

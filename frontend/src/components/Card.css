@@ -1,0 +1,81 @@
+.pv-card {
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  /* No padding on the card itself: the footer row has to reach both edges, so the inset belongs to
+     the head and body instead. */
+  overflow: hidden;
+}
+
+.pv-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-6) 0;
+}
+
+.pv-card__body {
+  padding: var(--space-6);
+  min-width: 0;
+}
+
+/* Under an eyebrow the body tightens up: the label is already the card's top inset, and a full
+   step below it opens a gap the label appears to float in. */
+.pv-card__head + .pv-card__body {
+  padding-top: var(--space-4);
+}
+
+.pv-card__footer {
+  border-top: 1px solid var(--border);
+  margin-top: auto;
+}
+
+.pv-card__footer-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-6);
+  background: var(--accent-tint);
+  color: var(--accent);
+  font-size: var(--text-base);
+  font-weight: var(--weight-medium);
+  text-decoration: none;
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+
+.pv-card__footer-link:hover {
+  background: var(--accent-tint-border);
+}
+
+.pv-card__footer-link:focus-visible {
+  outline: none;
+  /* The offset layer would otherwise punch a white gap through the tint (tokens.css, "focus"). */
+  --focus-ring-offset: var(--accent-tint);
+  box-shadow: var(--focus-ring);
+}
+
+.pv-card__footer-link svg {
+  flex-shrink: 0;
+}
+
+@media (max-width: 640px) {
+  .pv-card__head {
+    padding: var(--space-4) var(--space-4) 0;
+  }
+
+  .pv-card__body {
+    padding: var(--space-4);
+  }
+
+  .pv-card__head + .pv-card__body {
+    padding-top: var(--space-3);
+  }
+
+  .pv-card__footer-link {
+    padding: var(--space-3) var(--space-4);
+  }
+}

@@ -56,14 +56,14 @@
   border: none;
   background: none;
   color: inherit;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
   opacity: 0.75;
 }
 
 .pv-toast__dismiss:hover {
   opacity: 1;
-  background: rgba(0, 0, 0, 0.06);
+  background: var(--overlay-subtle);
 }
 
 .pv-toast__dismiss:focus-visible {

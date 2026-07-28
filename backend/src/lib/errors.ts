@@ -29,25 +29,57 @@ export class UnauthorizedError extends AppError {
   }
 }
 
+/**
+ * The message every 404 carries, whether the thing is absent or merely not yours.
+ *
+ * It is shared between the two classes below rather than written twice, because the property that
+ * matters is that they are *byte-identical* on the wire and a second literal is how that stops being
+ * true. It previously wasn't: `ForbiddenError` said "You don't have access to that." where
+ * `NotFoundError` said "Not found.", so although both answered `404 NOT_FOUND`, the message told a
+ * caller which one it had hit — a working existence oracle for other members' nodes, spaces and
+ * accounts, and confirmation from `requireAdmin` that an admin route is real. Same status, same code,
+ * same message, or the distinction leaks.
+ */
+const NOT_FOUND_MESSAGE = 'Not found.';
+
 // Golden rule #4 (AGENTS.md §2): a node/resource reference is meaningless without an
-// authorization check. Every route that fails that check throws this — deliberately identical
-// to NotFoundError from the client's point of view, so a session can't distinguish "not yours"
-// from "doesn't exist" (avoids leaking existence of other users' resources).
+// authorization check. Every route that fails that check throws this — deliberately
+// indistinguishable from NotFoundError on the wire, so a session can't tell "not yours" from
+// "doesn't exist" (avoids leaking the existence of other users' resources).
 export class ForbiddenError extends AppError {
-  constructor(message = "You don't have access to that.") {
+  constructor(message = NOT_FOUND_MESSAGE) {
     super(404, 'NOT_FOUND', message);
   }
 }
 
 export class NotFoundError extends AppError {
-  constructor(message = 'Not found.') {
+  constructor(message = NOT_FOUND_MESSAGE) {
     super(404, 'NOT_FOUND', message);
   }
 }
 
 export class ConflictError extends AppError {
-  constructor(message = 'That conflicts with the current state.') {
-    super(409, 'CONFLICT', message);
+  constructor(message = 'That conflicts with the current state.', code = 'CONFLICT', details?: Record<string, unknown>) {
+    super(409, code, message);
+    if (details) Object.assign(this, { details });
+  }
+}
+
+/**
+ * A sibling of that name already exists — and, unlike every other conflict, there is something the
+ * member can be *offered* rather than just told.
+ *
+ * A distinct code because the upload tray branches on it: uploading `budget.xlsx` where a
+ * `budget.xlsx` already lives is almost always an update, and the answer is a Replace button rather
+ * than "delete the old one first, then try again" (DESIGN.md §4.6). Replacing puts the previous file
+ * in the trash, so the update is one action and the old content is still recoverable.
+ *
+ * It carries the existing node's id so the tray can offer that button without a second lookup. Safe to
+ * expose: it is the member's own node, in their own folder, which they can already see.
+ */
+export class NameTakenError extends ConflictError {
+  constructor(name: string, existingNodeId: string, existingIsFile: boolean) {
+    super(`"${name}" already exists here.`, 'NAME_TAKEN', { existingNodeId, existingIsFile });
   }
 }
 
@@ -146,6 +178,74 @@ export function fromBetterAuthError(err: unknown, fallbackMessage: string): AppE
 export const MALFORMED_INPUT_MESSAGE = "Some of that wasn't in a form we could read. Check the values and try again.";
 
 /**
+ * Every `Error` reachable from `err` by following `cause`, outermost first.
+ *
+ * Bounded by a seen-set rather than a depth limit, because the only way this chain is unbounded is a
+ * cycle, and a cycle is what would hang the log line.
+ */
+function causeChain(err: unknown): Error[] {
+  const chain: Error[] = [];
+  const seen = new Set<unknown>();
+  for (let current = err; current instanceof Error && !seen.has(current); current = current.cause) {
+    seen.add(current);
+    chain.push(current);
+  }
+  return chain;
+}
+
+/**
+ * Takes the bound query parameters back out of whatever text carries them.
+ *
+ * Drizzle's `DrizzleQueryError` builds its message as `Failed query: <sql>\nparams: <values>`, and a
+ * log line is the one place those values would surface. Better Auth's adapter runs through the same
+ * client, so a failed insert into `session` would print the session token, and a failed write to
+ * `google_accounts` its sealed refresh token — golden rule §2 #5. The SQL is kept, because that is the
+ * half that says which statement failed; the values are replaced by how many there were.
+ */
+function redactParams(text: string, err: Error): string {
+  const { params } = err as Error & { params?: unknown };
+  if (!Array.isArray(params)) return text;
+  return text.replace(/^params: .*$/m, `params: [${params.length} redacted]`);
+}
+
+/** One error with its stack. */
+function describeOne(err: Error): string {
+  return redactParams(err.stack ?? `${err.name}: ${err.message}`, err);
+}
+
+/** One error in a line. A `code` is the most useful thing a `pg` error adds, and it carries no values. */
+function labelOne(err: Error): string {
+  const { code } = err as Error & { code?: unknown };
+  const suffix = typeof code === 'string' || typeof code === 'number' ? ` (${code})` : '';
+  return redactParams(`${err.name}: ${err.message}${suffix}`, err);
+}
+
+/**
+ * What to log for an unexpected error: its stack, then each `cause` beneath it.
+ *
+ * `Error.prototype.stack` does not include `cause`, and Drizzle puts the entire reason a statement
+ * failed there — its own message is only ever `Failed query: <sql>`. So logging the stack alone
+ * produced pages of "Failed query" with nothing in them to act on, and three unapplied migrations read
+ * as an unexplained 500 loop rather than as `relation "settings" does not exist`. The whole value of
+ * logging a server fault is being told what it was.
+ */
+export function describeError(err: unknown): string {
+  const [top, ...causes] = causeChain(err);
+  if (!top) return String(err);
+  return [describeOne(top), ...causes.map((cause) => `  caused by: ${labelOne(cause)}`)].join('\n');
+}
+
+/**
+ * The same chain without the stack, for the places that report a handled failure rather than an
+ * incident and would otherwise repeat a full trace on every retry (src/services/settings.ts).
+ */
+export function summarizeError(err: unknown): string {
+  const chain = causeChain(err);
+  if (chain.length === 0) return String(err);
+  return chain.map(labelOne).join(' — caused by: ');
+}
+
+/**
  * Express only recognizes a 4-arg function as error-handling middleware, so `next` must stay in the
  * signature even though it's never called.
  *
@@ -170,6 +270,6 @@ export function errorHandler(err: unknown, req: Request, res: Response, next: Ne
     return;
   }
 
-  console.error(`Unhandled error on ${req.method} ${req.path}:`, err instanceof Error ? err.stack : err);
+  console.error(`Unhandled error on ${req.method} ${req.path}:`, describeError(err));
   res.status(500).json({ error: { code: 'INTERNAL_ERROR', message: 'Something went wrong on our end.' } });
 }

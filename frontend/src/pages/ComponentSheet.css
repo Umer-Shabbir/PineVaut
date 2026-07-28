@@ -22,7 +22,7 @@
   margin: 0 0 var(--space-2);
   font-size: var(--text-2xl);
   font-weight: var(--weight-semibold);
-  letter-spacing: -0.02em;
+  letter-spacing: var(--tracking-tighter);
   color: var(--text);
 }
 
@@ -208,6 +208,30 @@
 
 .pv-sheet__bar-demo {
   width: 100%;
+}
+
+/* Sections added with the 2026-07-28 design pass. The cards sit on --sunken rather than on the
+   sheet's own card surface, so a white card is visible as a card rather than blending into it. */
+.pv-sheet__card-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: var(--space-4);
+  align-items: start;
+  padding: var(--space-4);
+  border-radius: var(--radius-card);
+  background: var(--sunken);
+}
+
+.pv-sheet__meter-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--space-4) var(--space-6);
+}
+
+.pv-sheet__attention-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
 }
 
 /* Forced pseudo-state overrides — this page only, real hover/focus/active CSS untouched. */

@@ -1,0 +1,213 @@
+/* Admin Settings (ARCHITECTURE.md §11, DESIGN.md §4.6). Tokens only — no raw colour, radius or
+   font-size literals anywhere below (DESIGN.md §6.7). */
+
+.pv-settings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.pv-settings__group-description {
+  margin: 0 0 var(--space-4);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: var(--leading-body);
+  /* Held short: a description that runs the full width of a 1100px page stops being read. */
+  max-width: 62ch;
+}
+
+.pv-settings__banner {
+  margin-bottom: var(--space-4);
+}
+
+.pv-settings__fields {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Separated by a hairline rather than a gap, so a card of six settings reads as one list of policies
+   rather than six stacked panels. */
+.pv-setting + .pv-setting {
+  margin-top: var(--space-6);
+  padding-top: var(--space-6);
+  border-top: 1px solid var(--border);
+}
+
+.pv-setting__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.pv-setting__label {
+  color: var(--text);
+  font-size: var(--text-base);
+  font-weight: 600;
+}
+
+/* An inline text trigger, so "back to default" reads as an undo rather than as a fourth button
+   competing with Save (DESIGN.md §6.4, "one primary action per view"). */
+.pv-setting__reset {
+  border: none;
+  background: none;
+  padding: var(--space-1) var(--space-2);
+  margin: calc(var(--space-1) * -1) calc(var(--space-2) * -1);
+  border-radius: var(--radius-sm);
+  color: var(--accent);
+  font: inherit;
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.pv-setting__reset:hover:not(:disabled) {
+  background: var(--accent-tint);
+}
+
+.pv-setting__reset:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.pv-setting__reset:disabled {
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+
+.pv-setting__help {
+  margin: var(--space-1) 0 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: var(--leading-body);
+  max-width: 62ch;
+}
+
+.pv-setting__note {
+  margin: var(--space-2) 0 0;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.pv-setting__controls {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+  flex-wrap: wrap;
+}
+
+/* The number and its unit are one value, so they are sized to sit together rather than stretching to
+   the card. Fixed widths beat `flex: 1` here: eight fields of differing content should line up. */
+.pv-setting__amount {
+  width: 8rem;
+}
+
+.pv-setting__scale {
+  width: 8rem;
+}
+
+/* The field component always renders its label; on this row the group heading and the setting's own
+   name already say what it is, and a third repetition above every input is noise. Hidden visually,
+   kept for screen readers (DESIGN.md §6.6). */
+.pv-setting__controls .pv-field__label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.pv-setting__controls .pv-field {
+  flex: 0 0 auto;
+}
+
+.pv-setting__suffix {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  /* Aligned to the input's own height rather than its top, so it reads as part of the control. */
+  padding-top: var(--space-2);
+}
+
+.pv-maintenance {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.pv-maintenance__row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-3) 0;
+}
+
+.pv-maintenance__row + .pv-maintenance__row {
+  border-top: 1px solid var(--border);
+}
+
+.pv-maintenance__identity {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.pv-maintenance__name {
+  color: var(--text);
+  font-size: var(--text-base);
+  font-weight: 500;
+}
+
+.pv-maintenance__summary {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: var(--leading-body);
+}
+
+.pv-maintenance__state {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-shrink: 0;
+}
+
+.pv-maintenance__when {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+/* The card's own status pill and its "run everything" action share the aside slot. */
+.pv-maintenance__card-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+/* One action at the foot of a card (download the recovery file, run the drill). Left-aligned, because
+   these are the card's subject rather than a form's submit. */
+.pv-settings__actions {
+  display: flex;
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+  flex-wrap: wrap;
+}
+
+@media (max-width: 640px) {
+  .pv-maintenance__row {
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+
+  .pv-setting__amount,
+  .pv-setting__scale {
+    width: 100%;
+  }
+}

@@ -9,7 +9,7 @@
 .pv-activity-overlay__scrim {
   position: absolute;
   inset: 0;
-  background: rgba(0, 0, 0, 0.4);
+  background: var(--scrim);
   border: none;
   padding: 0;
   cursor: pointer;
@@ -52,7 +52,7 @@
   border: none;
   background: none;
   color: var(--text-secondary);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
 }
 

@@ -139,7 +139,7 @@ async function completeAccountRenewal(accountId: string, tokens: GrantedTokens):
   if (!refreshToken) return { outcome: 'no_offline_access' };
 
   const [account] = await db
-    .select({ id: googleAccounts.id, googleEmail: googleAccounts.googleEmail })
+    .select({ id: googleAccounts.id, googleEmail: googleAccounts.googleEmail, status: googleAccounts.status })
     .from(googleAccounts)
     .where(eq(googleAccounts.id, accountId))
     .limit(1);
@@ -162,6 +162,19 @@ async function completeAccountRenewal(accountId: string, tokens: GrantedTokens):
 
   // Capacity is re-read at the same time: a renewal is the one moment we are certainly talking to this
   // Drive, and the owner may have bought or given up storage since it joined.
+  //
+  // **Both** figures, not just the limit. `chooseTargets` (src/services/storage.ts) ranks candidates by
+  // `total_bytes - used_bytes`, so writing a fresh limit next to a `used_bytes` last measured when the
+  // account joined produces a free-space number that is wrong by however much the owner's own Drive has
+  // grown since. Updating one of a pair that is only meaningful as a pair is worse than updating
+  // neither, because the result looks freshly measured.
+  //
+  // `status` moves to `active` only from a status that is *about the grant*. A Drive mid-evacuation is
+  // `leaving` (ARCHITECTURE.md §4), and that marker is what stops `chooseTargets` sending new copies to
+  // a disk being emptied — clearing it here would hand the evacuation more work to undo with every
+  // upload that happened to pick it, and the departure would never converge. Renewing a `leaving`
+  // Drive's grant is legitimate (the evacuation needs to read through it), so the tokens are still
+  // written; it just doesn't get promoted back into the allocator's candidate pool.
   await db
     .update(googleAccounts)
     .set({
@@ -169,7 +182,8 @@ async function completeAccountRenewal(accountId: string, tokens: GrantedTokens):
       accessTokenEncrypted: tokens.accessToken ? sealSecret(tokens.accessToken) : null,
       tokenExpiresAt: tokens.accessTokenExpiresAt,
       totalBytes: snapshot.totalBytes,
-      status: 'active',
+      usedBytes: snapshot.usedBytes,
+      ...(account.status === 'leaving' ? {} : { status: 'active' as const }),
     })
     .where(eq(googleAccounts.id, account.id));
 

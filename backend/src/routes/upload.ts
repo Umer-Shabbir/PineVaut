@@ -19,7 +19,13 @@ import type { Upload } from '@tus/server';
 import { z } from 'zod';
 import { resolveAppUserFromHeaders } from '@/auth/middleware';
 import { config } from '@/lib/config';
-import { AppError, BadRequestError, NotFoundError, UnauthorizedError } from '@/lib/errors';
+import {
+  AppError,
+  BadRequestError,
+  NotFoundError,
+  PasswordChangeRequiredError,
+  UnauthorizedError,
+} from '@/lib/errors';
 import { uploadStore } from '@/lib/uploadStore';
 import { abandonReservation, queueUploadProcessing, reserveUpload } from '@/services/upload';
 
@@ -35,6 +41,12 @@ const createMetadataSchema = z.object({
   parentId: z.uuid().nullable(),
   filename: z.string().trim().min(1).max(255),
   filetype: z.string().max(255).optional(),
+  /**
+   * What to do about a file already sitting there under that name (DESIGN.md §4.6). Absent means
+   * `reject`, so an ordinary upload is unchanged and only a deliberate Replace sends this — a client
+   * cannot destroy something it never mentioned by omitting a field.
+   */
+  onConflict: z.enum(['reject', 'replace']).default('reject'),
 });
 
 function tusError(err: unknown): { status_code: number; body: string } {
@@ -53,10 +65,20 @@ function tusError(err: unknown): { status_code: number; body: string } {
  * `req.headers` on a tus request is a web `Headers`, which is exactly what Better Auth's
  * `getSession` wants — so the session cookie is read through the same helper as every other route
  * (src/auth/middleware.ts), not a second code path that could drift from it.
+ *
+ * It has to re-apply the forced-password-change gate by hand, because this endpoint is not behind
+ * `requireSession`: tus owns the protocol, so the middleware chain every other route group gets
+ * (src/index.ts) stops short of it. ARCHITECTURE.md §5 states the rule this restores — while
+ * `must_change_password` is set, **every** route is refused with `PASSWORD_CHANGE_REQUIRED` and only
+ * `/api/me` stays reachable. Without this check that was untrue of exactly one route, and the one it
+ * was untrue of accepted file writes: a temporary password read out in a kitchen bought the ability
+ * to upload, which is the precise thing §5 argues a temporary password must not buy (golden rule
+ * §2 #4). Enforcing it here and not only in the browser is the whole point of that section.
  */
 async function requireUploadSession(req: { headers: Headers }) {
   const appUser = await resolveAppUserFromHeaders(req.headers);
   if (!appUser) throw new UnauthorizedError();
+  if (appUser.mustChangePassword) throw new PasswordChangeRequiredError();
   return appUser;
 }
 
@@ -104,6 +126,7 @@ export const tusServer = new Server({
       parentId: raw.parentId === undefined || raw.parentId === null || raw.parentId === '' ? null : raw.parentId,
       filename: raw.filename ?? undefined,
       filetype: raw.filetype === null || raw.filetype === '' ? undefined : raw.filetype,
+      onConflict: raw.onConflict === null || raw.onConflict === '' ? undefined : raw.onConflict,
     });
     if (!parsed.success) throw new BadRequestError('This upload is missing a name or a space.');
 
@@ -116,6 +139,7 @@ export const tusServer = new Server({
       parsed.data.filename,
       upload.size,
       parsed.data.filetype,
+      parsed.data.onConflict,
     );
 
     return {

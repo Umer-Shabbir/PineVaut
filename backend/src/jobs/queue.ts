@@ -13,6 +13,14 @@ export const QUEUE_UPLOAD = 'upload';
 export const QUEUE_CHUNK_CLEANUP = 'chunk-cleanup';
 export const QUEUE_ACCOUNT_EVACUATION = 'account-evacuation';
 export const QUEUE_HOUSEKEEPING = 'housekeeping';
+/**
+ * The admin-triggered restore drill (ARCHITECTURE.md §7, §9 step 9, src/services/restoreDrill.ts).
+ *
+ * Its own queue rather than a seventh `HousekeepingTask`, because that list is what the cron ping enqueues
+ * on every pass — a drill on the housekeeping queue would run every few minutes, uploading and destroying a
+ * test file on the household's real Drives forever. It is started by a person, once, on purpose.
+ */
+export const QUEUE_RESTORE_DRILL = 'restore-drill';
 
 export interface UploadJobData {
   nodeId: string;
@@ -37,16 +45,44 @@ export interface AccountEvacuationJobData {
  * backoff, but the runner only needs one more poller — and on a free tier where the whole app shares a
  * two-connection pool, pollers are the scarce thing.
  */
-export type HousekeepingTask = 'rebuild-scan' | 'token-check' | 'reservation-sweep';
+export type HousekeepingTask =
+  | 'rebuild-scan'
+  | 'token-check'
+  | 'reservation-sweep'
+  | 'trash-purge'
+  | 'metadata-backup'
+  | 'integrity-scan'
+  | 'key-rewrap';
 
 export interface HousekeepingJobData {
   task: HousekeepingTask;
 }
 
+export interface RestoreDrillJobData {
+  /** The admin who asked for it — the drill's test file lives in their own space while it runs. */
+  adminUserId: string;
+}
+
+/**
+ * Queued in this order on every ping, cheapest and most local first.
+ *
+ * It matters a little: the four at the front touch only the database or one Drive call per account, while
+ * `integrity-scan` and `key-rewrap` are the two that spend real Google traffic. An instance that gets put
+ * back to sleep part-way through a ping (ARCHITECTURE.md §9) therefore loses the passes that cost least
+ * to redo, and the two expensive ones are both explicitly resumable.
+ *
+ * `metadata-backup` sits in the middle by the same measure: it is one read of the metadata tables and,
+ * only if the admin has opted into pool copies, one small upload per Drive. It is deliberately ahead of
+ * the two expensive tasks — a pass that only gets half way through should have taken the backup.
+ */
 export const HOUSEKEEPING_TASKS: readonly HousekeepingTask[] = [
   'rebuild-scan',
   'token-check',
   'reservation-sweep',
+  'trash-purge',
+  'metadata-backup',
+  'integrity-scan',
+  'key-rewrap',
 ] as const;
 
 let boss: PgBoss | null = null;
@@ -61,6 +97,7 @@ export async function startJobRunner(handlers: {
   onChunkCleanup: (data: ChunkCleanupJobData) => Promise<void>;
   onAccountEvacuation: (data: AccountEvacuationJobData) => Promise<void>;
   onHousekeeping: (data: HousekeepingJobData) => Promise<void>;
+  onRestoreDrill: (data: RestoreDrillJobData) => Promise<void>;
 }): Promise<void> {
   if (boss) return;
 
@@ -81,6 +118,7 @@ export async function startJobRunner(handlers: {
   await instance.createQueue(QUEUE_CHUNK_CLEANUP);
   await instance.createQueue(QUEUE_ACCOUNT_EVACUATION);
   await instance.createQueue(QUEUE_HOUSEKEEPING);
+  await instance.createQueue(QUEUE_RESTORE_DRILL);
 
   // One upload at a time. This process also serves HTTP on a 512 MB free tier, and an upload job
   // holds a chunk plus its ciphertext in memory (ARCHITECTURE.md §9).
@@ -118,6 +156,16 @@ export async function startJobRunner(handlers: {
     { batchSize: 1, pollingIntervalSeconds: 30 },
     async (jobs) => {
       for (const job of jobs) await handlers.onHousekeeping(job.data);
+    },
+  );
+
+  // Polled quickly, unlike the maintenance beside it, because somebody *is* waiting on this one: an admin
+  // pressed a button and is watching the screen for the result.
+  await instance.work<RestoreDrillJobData>(
+    QUEUE_RESTORE_DRILL,
+    { batchSize: 1, pollingIntervalSeconds: 2 },
+    async (jobs) => {
+      for (const job of jobs) await handlers.onRestoreDrill(job.data);
     },
   );
 

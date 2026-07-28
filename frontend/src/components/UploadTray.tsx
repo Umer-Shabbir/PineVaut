@@ -11,10 +11,14 @@ interface UploadTrayProps {
   onResume: (id: string) => void;
   onCancel: (id: string) => void;
   onRetry: (id: string) => void;
+  /** Send it again over the file that is in the way, which goes to the trash (DESIGN.md §4.6). */
+  onReplace: (id: string) => void;
 }
 
 function batchSummary(items: UploadItem[]) {
-  const active = items.filter((i) => i.status !== 'refused');
+  // Neither a refusal nor an unanswered question is a transfer in progress, so neither belongs in
+  // "3 of 5 files · 200 MB remaining" — the count would never reach its total.
+  const active = items.filter((i) => i.status !== 'refused' && i.status !== 'name-taken');
   const doneCount = active.filter((i) => i.status === 'finished').length;
   const remainingBytes = active.reduce((sum, item) => {
     if (item.status === 'finished' || item.status === 'failed') return sum;
@@ -30,13 +34,51 @@ function TrayRow({
   onResume,
   onCancel,
   onRetry,
+  onReplace,
 }: {
   item: UploadItem;
   onPause: (id: string) => void;
   onResume: (id: string) => void;
   onCancel: (id: string) => void;
   onRetry: (id: string) => void;
+  onReplace: (id: string) => void;
 }) {
+  /**
+   * The question, not a failure (DESIGN.md §4.6).
+   *
+   * "Update this file" used to mean delete-then-upload, because a same-name upload had no answer to
+   * offer. Replace is that answer, and it names the consequence in the same breath rather than in a
+   * confirmation dialog on top of a tray row: the old one goes to the trash, so this is undoable.
+   *
+   * A folder in the way gets no button. Replacing it would trash everything inside it to make room for
+   * one file, which is not what anybody dragging a file means, and the server refuses it anyway.
+   */
+  if (item.status === 'name-taken') {
+    return (
+      <li className="pv-tray-row pv-tray-row--name-taken">
+        <div className="pv-tray-row__top">
+          <span className="pv-tray-row__name">{item.name}</span>
+          <span className="pv-tray-row__size">{formatBytes(item.sizeBytes)}</span>
+        </div>
+        <div className="pv-tray-row__failed">
+          <p className="pv-tray-row__note pv-tray-row__note--warning">
+            {item.existingIsFile === false
+              ? 'A folder here already has this name. Rename the file and try again.'
+              : 'A file here already has this name.'}
+          </p>
+          {item.existingIsFile !== false && (
+            <button type="button" className="pv-tray-row__retry" onClick={() => onReplace(item.id)}>
+              Replace
+            </button>
+          )}
+        </div>
+        {item.existingIsFile !== false && (
+          <p className="pv-tray-row__note">The one that is there now moves to your trash, so you can get it back.</p>
+        )}
+      </li>
+    );
+  }
+
   if (item.status === 'refused') {
     return (
       <li className="pv-tray-row pv-tray-row--refused">
@@ -139,7 +181,17 @@ function TrayRow({
   );
 }
 
-export function UploadTray({ items, collapsed, onToggleCollapse, onDismiss, onPause, onResume, onCancel, onRetry }: UploadTrayProps) {
+export function UploadTray({
+  items,
+  collapsed,
+  onToggleCollapse,
+  onDismiss,
+  onPause,
+  onResume,
+  onCancel,
+  onRetry,
+  onReplace,
+}: UploadTrayProps) {
   if (items.length === 0) return null;
 
   const summary = batchSummary(items);
@@ -188,7 +240,15 @@ export function UploadTray({ items, collapsed, onToggleCollapse, onDismiss, onPa
       {!collapsed && (
         <ul className="pv-tray__list">
           {items.map((item) => (
-            <TrayRow key={item.id} item={item} onPause={onPause} onResume={onResume} onCancel={onCancel} onRetry={onRetry} />
+            <TrayRow
+              key={item.id}
+              item={item}
+              onPause={onPause}
+              onResume={onResume}
+              onCancel={onCancel}
+              onRetry={onRetry}
+              onReplace={onReplace}
+            />
           ))}
         </ul>
       )}

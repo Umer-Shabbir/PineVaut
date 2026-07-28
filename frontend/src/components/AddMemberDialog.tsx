@@ -5,7 +5,7 @@ import { Dialog } from '@/components/Dialog';
 import { FormBanner } from '@/components/FormBanner';
 import { Input } from '@/components/Input';
 import { Select } from '@/components/Select';
-import { TempPasswordReveal } from '@/components/TempPasswordReveal';
+import { InviteLinkReveal } from '@/components/InviteLinkReveal';
 import { QUOTA_UNIT_OPTIONS, quotaValueToBytes } from '@/lib/quotaUnits';
 import type { QuotaUnit } from '@/lib/quotaUnits';
 import type { UserRole } from '@/types/session';
@@ -20,7 +20,9 @@ interface NewMemberDetails {
 
 interface CreatedMember {
   displayName: string;
-  tempPassword: string;
+  /** The single-use link the admin hands over — see InviteLinkReveal for why this is not a password. */
+  inviteUrl: string;
+  inviteExpiresAt: string;
 }
 
 interface AddMemberDialogProps {
@@ -74,12 +76,18 @@ function validate(displayName: string, email: string, allowance: string): FormEr
 
 /**
  * Screens.md Screen 13 — Add member, the two-part dialog. Part one collects
- * the new person's details (this app cannot send email, so there is no
- * invite link); once the parent page has simulated creating them it passes
- * back `createdMember` and this same Dialog instance switches to part two,
- * the one-time temporary-password handover, whose only way out is Close.
- * Nothing here references Google accounts or Drives — creating a person and
- * adding a Drive to the pool are unrelated operations.
+ * the new person's details; once the server has created them it passes back
+ * `createdMember` and this same Dialog instance switches to part two, the
+ * one-time handover, whose only way out is Close. Nothing here references
+ * Google accounts or Drives — creating a person and adding a Drive to the
+ * pool are unrelated operations.
+ *
+ * *Part two used to be a temporary password* — this screen's own note said
+ * "this app cannot send email, so there is no invite link", which was true
+ * of email and not of links. It is a single-use invite link now
+ * (`InviteLinkReveal`): still handed over by whatever channel the household
+ * uses, and no longer a credential that works from anywhere until somebody
+ * gets round to using it.
  */
 export function AddMemberDialog({
   open,
@@ -138,10 +146,14 @@ export function AddMemberDialog({
       {createdMember ? (
         <>
           <h2 className="pv-dialog__title" id={TITLE_ID}>
-            Temporary password for {createdMember.displayName}
+            Invite {createdMember.displayName}
           </h2>
           <div className="pv-dialog__body">
-            <TempPasswordReveal memberName={createdMember.displayName} tempPassword={createdMember.tempPassword} />
+            <InviteLinkReveal
+              memberName={createdMember.displayName}
+              inviteUrl={createdMember.inviteUrl}
+              expiresAt={createdMember.inviteExpiresAt}
+            />
           </div>
           <div className="pv-dialog__footer">
             <Button type="button" size="sm" onClick={onDone}>

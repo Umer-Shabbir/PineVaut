@@ -1,22 +1,22 @@
-.pv-temp-password-reveal {
+.pv-invite-reveal {
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
 }
 
-.pv-temp-password-reveal__block {
+.pv-invite-reveal__block {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
 }
 
-.pv-temp-password-reveal__label {
+.pv-invite-reveal__label {
   font-size: var(--text-sm);
   font-weight: var(--weight-medium);
   color: var(--text-secondary);
 }
 
-.pv-temp-password-reveal__field {
+.pv-invite-reveal__field {
   display: flex;
   align-items: center;
   gap: var(--space-3);
@@ -26,26 +26,32 @@
   border-radius: var(--radius-control);
 }
 
-.pv-temp-password-reveal__value {
+/*
+ * A link is far longer than the password this replaced, so it is set at the smaller step and allowed to
+ * wrap — the alternative is one line that scrolls, and a URL you cannot see the end of is one you cannot
+ * check before sending.
+ */
+.pv-invite-reveal__value {
   flex: 1;
   min-width: 0;
   font-family: var(--font-mono);
-  font-size: var(--text-md);
+  font-size: var(--text-sm);
+  line-height: var(--leading-body);
   color: var(--text);
   word-break: break-all;
 }
 
-.pv-temp-password-reveal__copy {
+.pv-invite-reveal__copy {
   flex-shrink: 0;
 }
 
-.pv-temp-password-reveal__copy-label {
+.pv-invite-reveal__copy-label {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
 }
 
-.pv-temp-password-reveal__instruction {
+.pv-invite-reveal__instruction {
   margin: 0;
   font-size: var(--text-base);
   line-height: var(--leading-body);

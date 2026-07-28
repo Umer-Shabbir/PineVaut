@@ -2,8 +2,10 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { AppShell } from '@/components/AppShell';
 import { Button } from '@/components/Button';
+import { Card } from '@/components/Card';
 import { EmptyState } from '@/components/EmptyState';
 import { FormBanner } from '@/components/FormBanner';
+import { PageHeader } from '@/components/PageHeader';
 import { SkeletonBlock } from '@/components/Skeleton';
 import { StepIndicator } from '@/components/StepIndicator';
 import { formatBytes } from '@/lib/format';
@@ -248,9 +250,14 @@ export default function AddAccount() {
       onUploadClick={() => {}}
     >
       <div className="pv-add-account">
+        <PageHeader
+          title="Add account to pool"
+          description="Linking a Google Drive adds its free space to the household's shared capacity. It is a one-time consent, given at Google's own screen by whoever owns the account."
+        />
+
         <StepIndicator steps={STEP_LABELS} currentStep={currentStepIndex} />
 
-        <div className="pv-add-account__card">
+        <Card className="pv-add-account__card">
           {loadState === 'loading' && (
             <div className="pv-add-account__step" aria-busy="true">
               <SkeletonBlock width="60%" height="20px" />
@@ -403,7 +410,7 @@ export default function AddAccount() {
               </div>
             </div>
           )}
-        </div>
+        </Card>
 
         <p className="pv-add-account__standing-note">Only an admin can do this — members never see this screen.</p>
       </div>

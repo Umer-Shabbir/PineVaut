@@ -1,0 +1,44 @@
+.pv-page-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+
+.pv-page-header__heading {
+  min-width: 0;
+  max-width: 640px;
+}
+
+.pv-page-header__title {
+  margin: 0;
+  font-size: var(--text-2xl);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-heading);
+  letter-spacing: var(--tracking-tighter);
+  color: var(--text);
+}
+
+.pv-page-header__description {
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-base);
+  color: var(--text-secondary);
+}
+
+/* Aligned to the title's cap height rather than the block, so a control sits level with the word
+   and not with the descender of the sentence below it. */
+.pv-page-header__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  padding-top: var(--space-1);
+}
+
+@media (max-width: 640px) {
+  .pv-page-header__title {
+    font-size: var(--text-xl);
+  }
+}

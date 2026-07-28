@@ -1,6 +1,6 @@
 # PineVault — screen-by-screen design prompts
 
-Sixteen prompts. **Each one is self-contained** — the full design system is repeated inside every prompt, so you paste one prompt, get one screen, and never need to prepend anything.
+Eighteen prompts. **Each one is self-contained** — the full design system is repeated inside every prompt, so you paste one prompt, get one screen, and never need to prepend anything. *(Screens 17 and 18, added 2026-07-28, are the exception and say why at the top of their section: they reference `DESIGN.md` §6.2 for tokens instead of repeating a palette block that was superseded the same day.)*
 
 ---
 
@@ -12,10 +12,10 @@ Sixteen prompts. **Each one is self-contained** — the full design system is re
 
 | Decision | Reason |
 |---|---|
-| No email of any kind | A home server can't reliably send it. Admin hands over a one-time temporary password instead. |
+| No email of any kind | A home server can't reliably send it. **Amended 2026-07-28:** the reason still holds and what followed from it does not. The handover is a one-time **invite link** the admin sends by any channel the family already uses — not a temporary password read out loud. Screen 13, Screen 3a, `ARCHITECTURE.md` §5 "Invite links". |
 | No self-service password reset | Follows from the above — members ask the admin. |
 | Filter within the current folder, no global search | No search route exists in `ARCHITECTURE.md` §8. |
-| No trash, no undo — delete is permanent | `nodes.state` has no deleted value; adding one is a schema change. |
+| ~~No trash, no undo — delete is permanent~~ **Overruled 2026-07-28 — see below.** | ~~`nodes.state` has no deleted value; adding one is a schema change.~~ |
 | No previews or thumbnails, ever | Previews are impossible under security Model 3, which §6 keeps as a live upgrade. |
 | Bulk move and delete, but no bulk download | Zipping server-side is heavy work — golden rule §2 #7. |
 | Failure notices are in-app and persistent | Push needs the PWA phase; email is excluded above. |
@@ -24,6 +24,12 @@ Sixteen prompts. **Each one is self-contained** — the full design system is re
 **Two states were added after these prompts were written (both 2026-07-27, both signed off).**
 
 *Screen 6 and Screen 8 — a **`queued`** upload row.* The PWA phase lets a file chosen while offline be held in the browser and sent when the connection returns. These prompts enumerate the upload states without an offline one because offline was a later phase at the time. Reusing `waiting` was the alternative and it would have misled — `waiting` means "queued behind another transfer, moving shortly", and this means "nothing will happen until your connection comes back", so the row says exactly that and offers a cancel. See `ARCHITECTURE.md` §2.
+
+**Three structural gaps closed on 2026-07-28, one of which overrules a decision in the table above.**
+
+*"No trash, no undo — delete is permanent" is no longer the product.* The reason given for it was accurate — "`nodes.state` has no deleted value; adding one is a schema change" — and that is exactly what was done (migration `0006` adds `nodes.deleted_at` and `nodes.trashed_root_id`; `state` was the wrong column for it, since a trashed file is still `ready`). What changed is the weighting: the cost was one migration, and the thing being bought was the only protection against a mis-click in an app whose entire purpose is keeping a household's files. **Screen 17** is the new screen; **Screen 5**'s delete now means "move to the trash" with no change to the action or its confirmation; **Screen 7**'s delete dialog keeps its wording, since it is still the confirmation for an act with a consequence; and **Screen 6** gains a *name-taken* row that offers **Replace**, because "update this file" used to mean delete-then-upload and now does not. See `DESIGN.md` §4.6.
+
+*Two other gaps, both admin-side.* There was **no settings surface anywhere in the product** — every tunable was an environment variable or a constant in the source, so the admin's only levers were per-member quota and the four account actions. And **nothing could tell whether the background maintenance was running**: it depends on an external scheduler the household has to set up, and a pool that had silently stopped repairing itself looked identical to a healthy one on Screen 9. Both are **Screen 18**, and Screen 9 gains one attention item — maintenance overdue — which is ordered *above* every other item on that screen, because the rest of its figures are computed from the data the maintenance is supposed to be correcting.
 
 *Screen 10 — a fourth Drive state, **"Leaving the pool"**.* Screen 10 lists three (active, permission expired, error), which left a gap: a Drive whose removal has been started spends the whole evacuation looking exactly like a healthy one, so an admin who reloads mid-removal is told nothing. The pill is `info`-toned, not warning or danger, because the operation is going to plan; beneath it the card says how many files are still being rebuilt elsewhere and that the Drive takes on no new ones meanwhile. The destructive button becomes "Continue removing", since pressing it again is how a stalled evacuation is nudged along rather than a second removal. Screen 9's account summary counts these separately from both "healthy" and "need attention" — they raise no attention item, and a count with nothing behind it is exactly what an admin surface must not print.
 
@@ -269,9 +275,17 @@ thumbnails of file contents, type icons only · no sharing, public links or comm
 
 ── THE SCREEN ──────────────────────────────────────────────────────────
 
-Design the screen a member meets the first time they log in, after the admin has
-handed them a temporary password in person. They cannot go anywhere else until
-they have chosen their own.
+*Two screens now, and this one changed role on 2026-07-28.* Since the handover is
+a single-use link rather than a spoken password (Screen 13, `ARCHITECTURE.md` §5
+"Invite links"), the screen a new member actually meets is **Screen 3a** below —
+reached from the link, with no session behind it. This screen stays as the
+backstop it now is: the flag it answers can still be set on a session that
+survived an admin reset, and while it is set the app refuses every other route.
+Build both; expect to see 3a.
+
+Design the screen a member meets the first time they log in with a password
+somebody else set for them. They cannot go anywhere else until they have chosen
+their own.
 
 The same centred card. A short line of context — their account is ready, the
 password they just used was set by the admin, now they choose their own. Fields
@@ -284,6 +298,49 @@ a lockout: the tone is "let's finish setting you up", not "you may not proceed".
 
 FRAMES  default · passwords not matching · password too weak · mid-submission.
 Light and dark.
+```
+
+---
+
+# SCREEN 3a — Accepting an invitation
+
+```
+CONTEXT
+Same product and tone as Screen 3 above. This is the screen a new member — or one
+whose access an admin has reset — actually arrives on, by opening the single-use
+link they were sent (`ARCHITECTURE.md` §5 "Invite links", `DESIGN.md` §4.7).
+Added 2026-07-28.
+
+── THE SCREEN ──────────────────────────────────────────────────────────
+
+The same centred card as logging in. Nobody is signed in here and there is no
+password to sign in with: the link is the credential, and it buys exactly one
+thing — choosing a password for this one account, once.
+
+Three states, and the middle one carries the weight.
+
+  **The link works.** Greet them by the name the admin gave, name the email
+  address the account is for so a wrong address is caught before they commit, and
+  ask for a password and its confirmation — strength live, reveal control, exactly
+  as Screen 3. Primary button: "Set password and continue". On success they are
+  signed in and land in their files; asking somebody to type a brand-new password
+  twice and then log in with it is a step with no purpose.
+
+  **The link does not work.** One plain sentence, and deliberately the *same*
+  sentence whether it was already used, has expired, was replaced by a newer one,
+  or never existed: the person reading it can only do one thing about any of them,
+  which is ask for a fresh link, so that is what it says. It must not be possible
+  to learn from this screen whether an account exists — see the universal rules
+  above on never confirming what a stranger has guessed.
+
+  **Mid-submission.** As Screen 3.
+
+No app shell, no navigation, no mention of the household, the pool, or anybody
+else. This is the least contextual screen in the product on purpose: the person
+reading it has not yet been told what PineVault is.
+
+FRAMES  the link works · the link does not · passwords not matching ·
+mid-submission. Light and dark.
 ```
 
 ---
@@ -1210,17 +1267,26 @@ send email.
   Part one: display name, email, whether they are a member or an admin, and an
   allowance with a unit select beside it.
 
-  Part two, once created: the handover. The dialog shows a temporary password
-  once and once only, in a monospaced block with a copy control, above a plain
-  instruction to pass it to that person however the family normally would, and a
-  clear warning that it will not be shown again. The member will be required to
-  choose their own password the first time they log in. Close is the only way out
-  of this state.
+  Part two, once created: the handover. *Rewritten 2026-07-28 — this described a
+  temporary password, and the app no longer has one.* The dialog shows a
+  **single-use invite link** once and once only, in a monospaced block with a
+  copy control, above a plain instruction to send it to that person however the
+  family normally would, and the date it stops working. Opening it is where they
+  choose their own password. The warning under it is actionable rather than
+  final: the link is not shown again, and resetting their password issues a new
+  one, which cancels this. Close is the only way out of this state.
+
+  *Why the change, since this screen's own preamble says the app cannot send
+  email:* email was never the point. A password read out loud is overheard,
+  written on a note, or forwarded by whoever was asked to pass it on, and works
+  from anywhere until somebody uses it. A link goes by exactly the channels a
+  spoken password could, and is single-use, expiring and revocable. See
+  `ARCHITECTURE.md` §5 "Invite links" and `DESIGN.md` §4.7.
 
 Nothing on this page touches Google accounts. Creating a person and adding a
 Drive to the pool are unrelated operations and must not sit visually adjacent.
 
-FRAMES  the list · add member part one · the temporary password handover · the
+FRAMES  the list · add member part one · the invite-link handover · the
 mobile list. Light and dark.
 ```
 
@@ -1302,8 +1368,10 @@ Then their recent activity: a short read-only list of uploads and deletions with
 times and status pills.
 
 Then access: their role, a way to reset their password, and when they last logged
-in. Resetting produces the same one-time temporary password handover used when a
+in. Resetting produces the same one-time **invite-link** handover used when a
 member is created — reuse that exact pattern rather than inventing a second one.
+Its confirmation says the two things that are true of it: their current password
+stops working immediately, and any link they already have stops working too.
 
 This page must never show what files the member has. Not their names, not their
 types, not their folder structure, not a count. The admin manages capacity and
@@ -1484,4 +1552,155 @@ team will use for it in code.
 Then add a contrast audit: text, secondary text, muted text, the accent, and each
 of the four meaning colours, checked against every surface they sit on, in both
 modes. Flag anything that fails AA rather than nudging a value to make it pass.
+```
+
+---
+
+> **Screens 17 and 18 were added on 2026-07-28**, with the three structural gaps they close
+> (`DESIGN.md` §4.6, `ARCHITECTURE.md` §11). They deliberately do **not** repeat the COLOUR / TYPE /
+> SPACE preamble the screens above carry: those blocks describe the v1 palette, which `DESIGN.md` §6.2
+> superseded on 2026-07-28 with design system v2, and copying a stale palette into two new prompts is
+> how it would come back. The CONTEXT, TONE and UNIVERSAL RULES blocks apply unchanged; for tokens,
+> read `DESIGN.md` §6.2 and `frontend/src/styles/tokens.css`, which are the machine-readable truth.
+
+# SCREEN 17 — Trash
+
+```
+CONTEXT, TONE, UNIVERSAL RULES  as Screen 12.
+TOKENS  DESIGN.md §6.2 (design system v2) — not the palette blocks above.
+
+── THE SCREEN ──────────────────────────────────────────────────────────
+
+Design where a member's deleted files wait. Every member has one, including the
+admin; there is no admin view of anyone else's.
+
+The point of this screen is that a mistake is survivable. Until now deleting was
+final the moment it was confirmed, and this is the answer to that — so it should
+feel unhurried and reassuring rather than like a warning area.
+
+One row per delete, newest first, not one per file: a folder deleted with fifty
+files in it is one thing the member did and one thing they can undo. Each row
+carries a type icon, the name, when it was deleted, what it holds (a size for a
+file; a file count and a size for a folder), and the date it will be removed for
+good. State that as a date, never as a countdown — it is the last moment a
+decision can be made.
+
+Two actions per row, both permanently visible rather than revealed on hover: a
+secondary "Restore" and a ghost "Delete for good". The file row idiom elsewhere
+hides its actions until hover, and that is wrong here — these are the two
+decisions the screen exists to offer, and hiding either leaves a touch user
+unable to restore anything.
+
+Above the list, state plainly how much of the member's allowance the deleted
+files are still holding, and that emptying the trash returns it immediately.
+This is the one thing about the screen that would otherwise surprise someone:
+they deleted 4 GB and the usage bar did not move. Say it before they wonder.
+
+"Empty trash" sits with the page title as a secondary action, not a destructive
+one — the confirmation is where the danger lives.
+
+Deleting for good confirms, in the Screen 7 dialog: name the thing, say it is
+removed from PineVault and from the Drives holding it, quote the space freed,
+and say it cannot be undone. Emptying confirms the same way over the whole set.
+Restoring never confirms — it is the safe direction.
+
+Restore can fail for two reasons and both are ordinary: the folder it lived in is
+in the trash too, or something has taken its name since. Say which, and what to
+do about it. Neither is an error state for the screen.
+
+FRAMES  several items including a folder · empty · loading as skeleton rows ·
+the delete-for-good confirmation · a failed restore. Light and dark.
+```
+
+---
+
+# SCREEN 18 — Settings and maintenance
+
+```
+CONTEXT, TONE, UNIVERSAL RULES  as Screen 12.
+TOKENS  DESIGN.md §6.2 (design system v2) — not the palette blocks above.
+
+── THE SCREEN ──────────────────────────────────────────────────────────
+
+Design the admin's settings screen. Until now there was no settings surface
+anywhere in this product: every tunable was an environment variable or a constant
+in the source, and the admin's only levers were per-member quota and the four
+account actions. This is the largest piece of control the admin was missing.
+
+A stack of cards, in the order an admin works down them: Maintenance first
+(below), then **Recovery file** and **Restore drill** (both below, added
+2026-07-28), then Redundancy, Uploads and deleted files, New members, Sign-in.
+Each card opens with one line saying what the whole group is for, so a field's own
+help can stay one sentence about that field.
+
+Each setting is a label, that one sentence about what moving it does, the value
+with its unit beside it, and its own Save. Not a form-wide Save — these are
+independent policies, and one button over eight of them makes changing the
+redundancy guarantee feel like the same act as changing the trash window.
+
+A setting nobody has touched carries a quiet "Default" pill. One that has been
+changed carries an inline text undo instead — "back to default (8 MB)" — never a
+third button competing with Save. Where a change only shapes future work, say so
+under the field rather than leaving anyone to assume it is retroactive.
+
+Values are typed in units a person uses: 8 MB, not 8388608; 1 day, not 86400000.
+Out of range is caught in the field and named as a range in the same units. The
+field never silently corrects a number — what is shown is always what is in force.
+
+The Maintenance card is first because it is the one that reports rather than
+configures. It lists the seven scheduled tasks, each with one already-worded
+sentence about its last pass, a status pill, when, and a **Run now** (added
+2026-07-28). Four pill states, each carrying its word as well as its colour:
+Done, Left work, Failed, Never run. "Left work" is the important one — a pass
+that finished and still left something outstanding is neither a success nor a
+failure, and collapsing it into either is how a pool stops repairing itself while
+this screen says it is fine.
+
+The card's head carries **Run everything now** beside its own pill. A report with
+no way to act on it is half a control, and this is also how an admin finds out
+whether the external scheduler they just set up actually works. Both buttons say
+what they really do: the work goes on a queue, so the answer is "queued — it will
+run within a minute", never a result that has not happened yet.
+
+When nothing has reported in for too long — or ever — the card leads with a
+warning banner saying so and what it means in consequences rather than in
+mechanism: missing copies are not being rebuilt, lapsed permissions are not being
+noticed, deleted files are never cleared. A household that never set up the
+external scheduler is the common case, and it should read as a thing to go and
+do, not as a fault.
+
+When the master key is being rotated, an informational banner reports the
+progress in pieces remaining and says plainly that nothing is unreadable while it
+runs, and that the previous key must stay configured until it reaches zero. Show
+the key *labels* only. Never a key, never anything derived from one.
+
+**The Recovery file card** (added 2026-07-28, `DESIGN.md` §4.7). The files on the
+pooled Drives are encrypted, and the only record of how to read them back is this
+app's database — so losing it loses every file even if the master key is safe.
+This card says that in the numbers an admin recognises (how many files, pieces and
+copies are at stake), and gives them one file to download and keep beside the key.
+Its pill says where the file lives: "Download only" or "Kept in the pool". When
+pool copies are on, the card states both halves of that trade in a sentence each —
+the vault becomes rebuildable from the Drives and the key alone, *and* the key
+plus one Drive becomes enough to read everything. Never a key, never a label,
+never a byte of the file's contents on screen.
+
+**The Restore drill card** (added 2026-07-28, `ARCHITECTURE.md` §7). One paragraph
+saying what pressing it does to the real Drives — store a small test file of the
+app's own making, destroy one of its copies at Google, check the loss is noticed
+and rebuilt, read it back byte for byte, clean up — and that none of the
+household's files are involved. Then the last result as a sentence and a date, and
+one button: "Run the drill", or "Run it again" once there is a date. Five pill
+states: Passed, Found a problem, Could not finish, Running, and **Never run**,
+which is where every household starts and is the reason the card exists.
+
+It confirms before it runs, and the confirmation is deliberately **not** the
+danger-tinted dialog with the red button that deleting uses: this destroys nothing
+of anybody's, and dressing it as though it might would teach an admin to hesitate
+over the one action this product wants them to repeat.
+
+FRAMES  the full screen with maintenance healthy · with maintenance never run ·
+a single setting card in detail, at default and changed and mid-error · the
+rotation banner · the recovery-file card in both states · the drill card never-run
+and passed, plus its confirmation. Light and dark.
 ```

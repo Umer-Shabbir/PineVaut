@@ -1,0 +1,89 @@
+.pv-attention {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-left-width: 3px;
+  border-radius: var(--radius-card);
+}
+
+.pv-attention__icon {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-self: flex-start;
+  /* Optically centred on the first line of the message rather than on the block, so a two-line
+     item doesn't leave the icon stranded in the middle. */
+  margin-top: 1px;
+}
+
+.pv-attention__message {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--text-base);
+  color: var(--text);
+}
+
+.pv-attention__action {
+  flex-shrink: 0;
+}
+
+/* Each tone sets the rail, the tint, its icon colour, and the three hooks Button's secondary
+   variant reads (Button.css) so the action carries the same colour as the row it belongs to. */
+.pv-attention--danger {
+  background: var(--danger-tint);
+  border-color: var(--danger-tint);
+  border-left-color: var(--danger);
+  --pv-button-surface: var(--danger-tint);
+  --pv-button-surface-hover: var(--surface);
+  --pv-button-label: var(--danger);
+  --pv-button-line: var(--danger);
+  --focus-ring-offset: var(--danger-tint);
+}
+
+.pv-attention--danger .pv-attention__icon {
+  color: var(--danger);
+}
+
+.pv-attention--warning {
+  background: var(--warning-tint);
+  border-color: var(--warning-tint);
+  border-left-color: var(--warning);
+  --pv-button-surface: var(--warning-tint);
+  --pv-button-surface-hover: var(--surface);
+  --pv-button-label: var(--warning);
+  --pv-button-line: var(--warning);
+  --focus-ring-offset: var(--warning-tint);
+}
+
+.pv-attention--warning .pv-attention__icon {
+  color: var(--warning);
+}
+
+.pv-attention--info {
+  background: var(--info-tint);
+  border-color: var(--info-tint);
+  border-left-color: var(--info);
+  --pv-button-surface: var(--info-tint);
+  --pv-button-surface-hover: var(--surface);
+  --pv-button-label: var(--info);
+  --pv-button-line: var(--info);
+  --focus-ring-offset: var(--info-tint);
+}
+
+.pv-attention--info .pv-attention__icon {
+  color: var(--info);
+}
+
+@media (max-width: 640px) {
+  .pv-attention {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .pv-attention__action {
+    /* Past the icon, so the button lines up with the message it belongs to rather than the rail. */
+    margin-left: calc(18px + var(--space-3));
+  }
+}

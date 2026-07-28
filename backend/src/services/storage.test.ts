@@ -11,7 +11,7 @@
 // choosing from actual rows.
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const uploadChunk = vi.fn(async () => `drive-file-${randomUUID()}`);
 const downloadChunk = vi.fn();
@@ -35,19 +35,30 @@ vi.mock('@/jobs/queue', () => ({
   QUEUE_CHUNK_CLEANUP: 'chunk-cleanup',
   QUEUE_ACCOUNT_EVACUATION: 'account-evacuation',
   QUEUE_HOUSEKEEPING: 'housekeeping',
-  HOUSEKEEPING_TASKS: ['rebuild-scan', 'token-check', 'reservation-sweep'],
+  QUEUE_RESTORE_DRILL: 'restore-drill',
+  HOUSEKEEPING_TASKS: [
+    'rebuild-scan',
+    'token-check',
+    'reservation-sweep',
+    'trash-purge',
+    'metadata-backup',
+    'integrity-scan',
+    'key-rewrap',
+  ],
 }));
 
 const { db, pool } = await import('@/db');
 const { chunkLocations, chunks, googleAccounts, nodes, user, users } = await import('@/db/schema');
 const { sealedSizeOf } = await import('@/lib/chunkCrypto');
 const { sealSecret } = await import('@/lib/crypto');
+const { ACTIVE_KEY_ID } = await import('@/lib/keyring');
 const { ConflictError } = await import('@/lib/errors');
 const { assertPoolIsolated, reapStrayTestFixtures, removeTestOwner } = await import(
   '@/lib/testFixtures'
 );
 const spacesService = await import('@/services/spaces');
 const storage = await import('@/services/storage');
+const { invalidateSettingsCache, resetSetting, updateSettings } = await import('@/services/settings');
 
 const ownerId = `test-${randomUUID()}`;
 const ONE_GIB = 1024 ** 3;
@@ -222,6 +233,7 @@ describe('the pool’s books', () => {
         sizeBytes: PLAINTEXT_BYTES,
         nonce: Buffer.alloc(12).toString('base64'),
         checksum: 'c'.repeat(64),
+        keyId: ACTIVE_KEY_ID,
         placements,
         storedBytes: BLOB.length,
       },
@@ -326,5 +338,63 @@ describe('fetchChunkBlob — what the second copy is for', () => {
   it('reports a chunk with no locations at all rather than returning empty bytes', async () => {
     // Half a file, silently, is worse than an error (AGENTS.md §12 "fail safe").
     await expect(storage.fetchChunkBlob([])).rejects.toBeInstanceOf(ConflictError);
+  });
+});
+
+// ── Per-Drive reserve headroom (ARCHITECTURE.md §4, §7, `settings.driveReserveBytes`) ─────────────
+//
+// A pooled Drive is usually somebody's *own* Drive — `used_bytes` starts at their photos and documents
+// (ARCHITECTURE.md §4) — so "free space" without a reserve means every byte they have left, and filling it
+// stops their Google account working. The reserve is one number that prevents PineVault wedging a Drive it
+// was only lent, and its default is 0 so no existing deployment changes behaviour underneath a full pool.
+describe('placeChunk — the reserve an owner keeps', () => {
+  afterEach(async () => {
+    await resetSetting('driveReserveBytes');
+    invalidateSettingsCache();
+  });
+
+  it('will not use space inside the reserve, even though the Drive reports it free', async () => {
+    // Two Drives with room for exactly one copy and not a byte more than the reserve allows.
+    await addAccount(BLOB.length + 1024);
+    await addAccount(BLOB.length + 1024);
+    await updateSettings({ driveReserveBytes: 4096 }, ownerId);
+    invalidateSettingsCache();
+
+    // Refused rather than degraded to one copy, and the message says a household setting is involved —
+    // otherwise this refusal is unexplainable from a Drive that visibly has gigabytes left (DESIGN.md §6.5).
+    await expect(storage.placeChunk(randomUUID(), BLOB)).rejects.toThrow(ConflictError);
+    await expect(storage.placeChunk(randomUUID(), BLOB)).rejects.toThrow(/kept partly free/);
+    expect(uploadChunk).not.toHaveBeenCalled();
+  });
+
+  it('still uses everything above the reserve', async () => {
+    await addAccount(ONE_GIB);
+    await addAccount(ONE_GIB);
+    await updateSettings({ driveReserveBytes: 4096 }, ownerId);
+    invalidateSettingsCache();
+
+    const placements = await storage.placeChunk(randomUUID(), BLOB);
+    expect(placements).toHaveLength(2);
+  });
+
+  it('counts a Drive with room only inside its reserve as having none', async () => {
+    await addAccount(ONE_GIB);
+    await addAccount(BLOB.length + 1024);
+    await updateSettings({ driveReserveBytes: 4096 }, ownerId);
+    invalidateSettingsCache();
+
+    // The figure the drill and the admin screens quote has to agree with what the allocator will actually
+    // do, or a check passes and the operation behind it fails (`countActiveAccountsWithRoom`).
+    expect(await storage.countActiveAccountsWithRoom(BLOB.length)).toBe(1);
+  });
+
+  it('changes nothing at its default of zero', async () => {
+    await addAccount(BLOB.length);
+    await addAccount(BLOB.length);
+
+    // Every registry default is the value the code already used (ARCHITECTURE.md §11), so a deployment that
+    // never touches this setting behaves exactly as it did before the reserve existed.
+    const placements = await storage.placeChunk(randomUUID(), BLOB);
+    expect(placements).toHaveLength(2);
   });
 });

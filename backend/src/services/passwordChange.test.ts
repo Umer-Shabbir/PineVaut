@@ -13,7 +13,16 @@ vi.mock('@/jobs/queue', () => ({
   QUEUE_CHUNK_CLEANUP: 'chunk-cleanup',
   QUEUE_ACCOUNT_EVACUATION: 'account-evacuation',
   QUEUE_HOUSEKEEPING: 'housekeeping',
-  HOUSEKEEPING_TASKS: ['rebuild-scan', 'token-check', 'reservation-sweep'],
+  QUEUE_RESTORE_DRILL: 'restore-drill',
+  HOUSEKEEPING_TASKS: [
+    'rebuild-scan',
+    'token-check',
+    'reservation-sweep',
+    'trash-purge',
+    'metadata-backup',
+    'integrity-scan',
+    'key-rewrap',
+  ],
 }));
 
 const { db, pool } = await import('@/db');

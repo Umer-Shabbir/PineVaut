@@ -6,6 +6,8 @@
 // (`{ message, code }`, not wrapped in `{ error: ... }` like our own API — see
 // node_modules/better-call/dist/to-response.mjs).
 import { forgetEverything } from '@/lib/offlineMetadata';
+import { forgetQueuedUploads } from '@/lib/offlineUploadQueue';
+import { indexedDbUploadStore, offlineQueueAvailable } from '@/lib/indexedDbUploadStore';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '/api';
 
@@ -86,5 +88,18 @@ export async function signOut(): Promise<void> {
     await authRequest<{ success: boolean }>('/sign-out', { method: 'POST' });
   } finally {
     forgetEverything();
+    // The queued uploads live in IndexedDB, not localStorage, so `forgetEverything` never reached them —
+    // and they are the heaviest thing here: real `File` objects, i.e. the member's plaintext bytes and
+    // file names, which used to survive into the next person's session on a shared browser. Awaited
+    // inside `finally` so a failed sign-out still clears them, and guarded because a browser with no
+    // IndexedDB had nothing to clear in the first place. A failure to clear must not swallow the
+    // sign-out, so it is logged rather than thrown.
+    if (offlineQueueAvailable()) {
+      try {
+        await forgetQueuedUploads(indexedDbUploadStore);
+      } catch {
+        console.warn('Could not clear the queued uploads for this browser.');
+      }
+    }
   }
 }

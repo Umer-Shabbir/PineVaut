@@ -1,3 +1,7 @@
+.pv-files__page-header {
+  margin-bottom: var(--space-4);
+}
+
 .pv-files__empty {
   display: flex;
   flex-direction: column;
@@ -12,7 +16,7 @@
   align-items: center;
   justify-content: center;
   padding: var(--space-8);
-  background: rgba(15, 26, 21, 0.5);
+  background: var(--scrim);
 }
 
 .pv-files__drag-overlay .pv-dropzone {

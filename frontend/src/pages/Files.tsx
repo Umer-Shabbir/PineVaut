@@ -3,6 +3,7 @@ import { AppShell } from '@/components/AppShell';
 import { FileBrowserToolbar } from '@/components/FileBrowserToolbar';
 import { FileTable, FileTableSkeleton } from '@/components/FileTable';
 import { EmptyState } from '@/components/EmptyState';
+import { PageHeader } from '@/components/PageHeader';
 import { UploadDropzone } from '@/components/UploadDropzone';
 import { UploadTray } from '@/components/UploadTray';
 import { BottomSheet } from '@/components/BottomSheet';
@@ -275,12 +276,19 @@ export default function Files() {
    * in, which may not be the folder being viewed when the connection returns.
    */
   const startTransfer = useCallback(
-    (uploadId: string, file: File, spaceId: string, parentId: string | null): Promise<void> =>
+    (
+      uploadId: string,
+      file: File,
+      spaceId: string,
+      parentId: string | null,
+      onConflict: uploadApi.UploadConflictPolicy = 'reject',
+    ): Promise<void> =>
       new Promise<void>((resolve, reject) => {
         const handle = uploadApi.startUpload({
           file,
           spaceId,
           parentId,
+          onConflict,
           onProgress: (sent, total) => {
             setUploads((prev) =>
               prev.map((u) =>
@@ -307,6 +315,14 @@ export default function Files() {
                 requiredBytes: refusal.requiredBytes ?? file.size,
                 remainingBytes: refusal.remainingBytes ?? 0,
                 quotaScope: refusal.scope ?? 'account',
+                errorMessage: refusal.message,
+              });
+            } else if (refusal.code === 'NAME_TAKEN') {
+              // A question rather than a failure: the tray offers Replace, which sends the same file
+              // again with the conflict policy set (DESIGN.md §4.6).
+              patchUpload(uploadId, {
+                status: 'name-taken',
+                existingIsFile: refusal.existingIsFile ?? true,
                 errorMessage: refusal.message,
               });
             } else {
@@ -495,13 +511,33 @@ export default function Files() {
     void refreshSpaces().catch(() => {});
   }
 
-  function handleRetryUpload(id: string) {
+  function resend(id: string, onConflict: uploadApi.UploadConflictPolicy) {
     const file = filesByUploadIdRef.current.get(id);
     const spaceId = spaceByUploadIdRef.current.get(id) ?? activeSpaceId;
     if (!file || !spaceId) return;
     const parentId = parentByUploadIdRef.current.get(id) ?? currentFolderId;
-    patchUpload(id, { status: 'uploading', progress: 0, errorMessage: undefined });
-    void startTransfer(id, file, spaceId, parentId).catch(() => {});
+    patchUpload(id, {
+      status: 'uploading',
+      progress: 0,
+      errorMessage: undefined,
+      existingIsFile: undefined,
+    });
+    void startTransfer(id, file, spaceId, parentId, onConflict).catch(() => {});
+  }
+
+  function handleRetryUpload(id: string) {
+    resend(id, 'reject');
+  }
+
+  /**
+   * The member chose Replace on a name clash. Same file, same folder, one flag different — the server
+   * puts what is there into the trash and takes this one in its place (DESIGN.md §4.6).
+   *
+   * The folder is reloaded afterwards by the usual `onAccepted` path, so the row that was replaced
+   * disappears from the listing and reappears in Trash without anything special here.
+   */
+  function handleReplaceUpload(id: string) {
+    resend(id, 'replace');
   }
 
   function triggerFilePicker() {
@@ -916,6 +952,20 @@ export default function Files() {
         }}
       />
 
+      {/* The breadcrumb says where you are inside the space; this says which space, and what it has
+          left. It is also the page's only `h1` — the file browser had none at all before the
+          2026-07-28 pass, which is a real gap for anyone navigating by heading. */}
+      <div className="pv-files__page-header">
+        <PageHeader
+          title={activeSpace?.name ?? 'My files'}
+          description={
+            activeSpace?.allowanceBytes != null
+              ? `${formatBytes(activeSpace.usedBytes)} of the ${formatBytes(activeSpace.allowanceBytes)} set aside for this space.`
+              : `${formatBytes(usedBytes)} of your ${formatBytes(quotaBytes)} allowance used.`
+          }
+        />
+      </div>
+
       <FileBrowserToolbar
         filterValue={filterValue}
         onFilterChange={setFilterValue}
@@ -999,6 +1049,7 @@ export default function Files() {
         onResume={handleResumeUpload}
         onCancel={handleCancelUpload}
         onRetry={handleRetryUpload}
+        onReplace={handleReplaceUpload}
       />
 
       <BottomSheet open={!!mobileActionNode} onClose={() => setMobileActionNode(null)} title={mobileActionNode?.name}>

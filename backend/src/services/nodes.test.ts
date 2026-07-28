@@ -132,10 +132,110 @@ describe('nodes service — move safety', () => {
 describe('nodes service — delete records activity', () => {
   it('records a delete activity_log entry for the acting owner', async () => {
     const folder = await nodesService.createFolder(ownerAId, spaceA, null, 'To be deleted');
-    await nodesService.deleteNode(ownerAId, folder.id);
+    await nodesService.trashNode(ownerAId, folder.id);
     await expect(nodesService.getOwnedNode(ownerAId, folder.id)).rejects.toBeInstanceOf(NotFoundError);
 
     const entries = await db.select().from(activityLog).where(eq(activityLog.userId, ownerAId));
     expect(entries.some((e) => e.action === 'delete' && e.status === 'done')).toBe(true);
+  });
+});
+
+/**
+ * Trash (DESIGN.md §4.6). The property under the most scrutiny is that a trashed node is **gone from
+ * every ordinary path** — not merely hidden from the listing. A rename, a move or a download that can
+ * still reach it by id would be operating on something the member believes they deleted, and that is
+ * golden rule §2 #4 about *which* node rather than whose.
+ */
+describe('nodes service — trash, restore and purge', () => {
+  it('hides a trashed node from listing and from every id-based path, but keeps it restorable', async () => {
+    const folder = await nodesService.createFolder(ownerAId, spaceA, null, 'Trash me');
+    await nodesService.trashNode(ownerAId, folder.id);
+
+    const listed = await nodesService.listChildren(ownerAId, spaceA, null);
+    expect(listed.some((n) => n.id === folder.id)).toBe(false);
+
+    // Every one of these resolves through getOwnedNode, which must not see a trashed row.
+    await expect(nodesService.getOwnedNode(ownerAId, folder.id)).rejects.toBeInstanceOf(NotFoundError);
+    await expect(nodesService.renameNode(ownerAId, folder.id, 'Renamed')).rejects.toBeInstanceOf(NotFoundError);
+    await expect(nodesService.moveNode(ownerAId, folder.id, spaceA2, null)).rejects.toBeInstanceOf(NotFoundError);
+
+    const trash = await nodesService.listTrash(ownerAId);
+    expect(trash.some((entry) => entry.node.id === folder.id)).toBe(true);
+
+    await nodesService.restoreNode(ownerAId, folder.id);
+    expect((await nodesService.getOwnedNode(ownerAId, folder.id)).id).toBe(folder.id);
+  });
+
+  it('takes a folder’s whole subtree down and brings all of it back', async () => {
+    const root = await nodesService.createFolder(ownerAId, spaceA, null, 'Subtree root');
+    const child = await nodesService.createFolder(ownerAId, spaceA, root.id, 'Subtree child');
+    const grandchild = await nodesService.createFolder(ownerAId, spaceA, child.id, 'Subtree grandchild');
+
+    await nodesService.trashNode(ownerAId, root.id);
+    for (const id of [root.id, child.id, grandchild.id]) {
+      await expect(nodesService.getOwnedNode(ownerAId, id)).rejects.toBeInstanceOf(NotFoundError);
+    }
+
+    // One entry for the whole delete, not three — the trash lists acts, not rows.
+    const trash = await nodesService.listTrash(ownerAId);
+    const roots = trash.filter((e) => [root.id, child.id, grandchild.id].includes(e.node.id));
+    expect(roots).toHaveLength(1);
+    expect(roots[0].node.id).toBe(root.id);
+
+    await nodesService.restoreNode(ownerAId, root.id);
+    for (const id of [root.id, child.id, grandchild.id]) {
+      expect((await nodesService.getOwnedNode(ownerAId, id)).id).toBe(id);
+    }
+  });
+
+  it('frees the name immediately, so the same name can be used again while the old one waits', async () => {
+    const first = await nodesService.createFolder(ownerAId, spaceA, null, 'Reused name');
+    await nodesService.trashNode(ownerAId, first.id);
+
+    // The collision check must ignore trashed siblings, or Replace would refuse the very upload it
+    // just made room for.
+    const second = await nodesService.createFolder(ownerAId, spaceA, null, 'Reused name');
+    expect(second.id).not.toBe(first.id);
+
+    // And restoring the first now has to be refused rather than producing two of one name.
+    await expect(nodesService.restoreNode(ownerAId, first.id)).rejects.toBeInstanceOf(ConflictError);
+  });
+
+  it('refuses to restore into a folder that is itself in the trash', async () => {
+    const parent = await nodesService.createFolder(ownerAId, spaceA, null, 'Parent in trash');
+    const child = await nodesService.createFolder(ownerAId, spaceA, parent.id, 'Child in trash');
+
+    // Trash the child on its own first, so it is its own trash root, then trash the parent over it.
+    await nodesService.trashNode(ownerAId, child.id);
+    await nodesService.trashNode(ownerAId, parent.id);
+
+    await expect(nodesService.restoreNode(ownerAId, child.id)).rejects.toBeInstanceOf(ConflictError);
+  });
+
+  it("won't let one member reach another's trash", async () => {
+    const folder = await nodesService.createFolder(ownerAId, spaceA, null, 'A private delete');
+    await nodesService.trashNode(ownerAId, folder.id);
+
+    await expect(nodesService.restoreNode(ownerBId, folder.id)).rejects.toBeInstanceOf(NotFoundError);
+    await expect(nodesService.purgeNode(ownerBId, folder.id)).rejects.toBeInstanceOf(NotFoundError);
+    expect(await nodesService.listTrash(ownerBId)).not.toContainEqual(
+      expect.objectContaining({ node: expect.objectContaining({ id: folder.id }) }),
+    );
+  });
+
+  it('refuses to purge something that is not in the trash — the safety net has no shortcut past it', async () => {
+    const folder = await nodesService.createFolder(ownerAId, spaceA, null, 'Still live');
+    await expect(nodesService.purgeNode(ownerAId, folder.id)).rejects.toBeInstanceOf(NotFoundError);
+    expect((await nodesService.getOwnedNode(ownerAId, folder.id)).id).toBe(folder.id);
+  });
+
+  it('purges for good, and only then', async () => {
+    const folder = await nodesService.createFolder(ownerAId, spaceA, null, 'Purge me');
+    await nodesService.trashNode(ownerAId, folder.id);
+    await nodesService.purgeNode(ownerAId, folder.id);
+
+    const rows = await db.select().from(nodes).where(eq(nodes.id, folder.id));
+    expect(rows).toHaveLength(0);
+    expect((await nodesService.listTrash(ownerAId)).some((e) => e.node.id === folder.id)).toBe(false);
   });
 });

@@ -1,0 +1,46 @@
+.pv-segmented {
+  display: inline-flex;
+  align-items: stretch;
+  padding: 2px;
+  gap: 2px;
+  background: var(--surface);
+  /* A control's boundary, so --border-strong rather than --border (DESIGN.md §6.2). */
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+}
+
+.pv-segmented__item {
+  padding: 0 var(--space-3);
+  height: 30px;
+  border: none;
+  background: none;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+
+.pv-segmented__item:hover:not(:disabled):not(.pv-segmented__item--selected) {
+  background: var(--raised);
+  color: var(--text);
+}
+
+.pv-segmented__item:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.pv-segmented__item:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.pv-segmented__item--selected {
+  background: var(--accent-tint);
+  color: var(--accent);
+}

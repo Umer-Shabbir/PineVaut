@@ -2,7 +2,7 @@
 // Listing and creating are scoped to a space (DESIGN.md §3): `parentId: null` means the root of
 // that space, not the root of everything the member owns.
 import { api } from '@/api/client';
-import type { BreadcrumbItem, FileNode } from '@/types/files';
+import type { BreadcrumbItem, FileNode, TrashEntry } from '@/types/files';
 
 export function listNodes(spaceId: string, parentId: string | null): Promise<FileNode[]> {
   const params = new URLSearchParams({ spaceId });
@@ -30,8 +30,30 @@ export function moveNode(id: string, spaceId: string, parentId: string | null): 
   return api.patch<{ node: FileNode }>(`/nodes/${id}`, { spaceId, parentId }).then((res) => res.node);
 }
 
+/**
+ * Deleting means **moving to the trash** now (DESIGN.md §4.6). Same call, same route — from the
+ * member's side this is still "delete this", and it is what they asked for; the difference is that it
+ * can be undone until the retention window closes.
+ */
 export function deleteNode(id: string): Promise<void> {
   return api.delete(`/nodes/${id}`);
+}
+
+export function listTrash(): Promise<TrashEntry[]> {
+  return api.get<{ trash: TrashEntry[] }>('/nodes/trash').then((res) => res.trash);
+}
+
+export function restoreNode(id: string): Promise<FileNode> {
+  return api.post<{ node: FileNode }>(`/nodes/${id}/restore`).then((res) => res.node);
+}
+
+/** The irreversible one. Only ever valid for something already in the trash. */
+export function purgeNode(id: string): Promise<void> {
+  return api.delete(`/nodes/${id}?permanent=true`);
+}
+
+export function emptyTrash(): Promise<number> {
+  return api.post<{ purged: number }>('/nodes/trash/empty').then((res) => res.purged);
 }
 
 export function bulkMove(

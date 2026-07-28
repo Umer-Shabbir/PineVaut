@@ -12,10 +12,11 @@ import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { db } from '@/db';
 import { nodes } from '@/db/schema';
-import { CHUNK_SIZE_BYTES, sealChunk } from '@/lib/chunkCrypto';
+import { sealChunk } from '@/lib/chunkCrypto';
 import { AppError } from '@/lib/errors';
 import { uploadStore, uploadStoreDirectory } from '@/lib/uploadStore';
 import type { ChunkCleanupJobData, UploadJobData } from '@/jobs/queue';
+import { getSetting } from '@/services/settings';
 import * as storage from '@/services/storage';
 import * as uploadService from '@/services/upload';
 
@@ -68,12 +69,16 @@ export async function processUpload(data: UploadJobData): Promise<void> {
     const { size: totalBytes } = await handle.stat();
     await uploadService.markUploadActive(jobId, 0);
 
-    const chunkCount = Math.max(Math.ceil(totalBytes / CHUNK_SIZE_BYTES), 1);
+    // Read once per job rather than per chunk: a file has to be split at one consistent size, and an
+    // admin saving the setting mid-upload must not produce a file whose chunks disagree.
+    const chunkSize = await getSetting('chunkSizeBytes');
+
+    const chunkCount = Math.max(Math.ceil(totalBytes / chunkSize), 1);
     const stored: storage.StoredChunk[] = [];
-    const buffer = Buffer.allocUnsafe(CHUNK_SIZE_BYTES);
+    const buffer = Buffer.allocUnsafe(chunkSize);
 
     for (let index = 0; index < chunkCount; index += 1) {
-      const { bytesRead } = await handle.read(buffer, 0, CHUNK_SIZE_BYTES, index * CHUNK_SIZE_BYTES);
+      const { bytesRead } = await handle.read(buffer, 0, chunkSize, index * chunkSize);
       const plaintext = buffer.subarray(0, bytesRead);
 
       const chunkId = newChunkId();
@@ -87,6 +92,7 @@ export async function processUpload(data: UploadJobData): Promise<void> {
         sizeBytes: sealed.sizeBytes,
         nonce: sealed.nonce,
         checksum: sealed.checksum,
+        keyId: sealed.keyId,
         placements,
         storedBytes: sealed.blob.length,
       });

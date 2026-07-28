@@ -6,8 +6,9 @@ import { desc, eq, sql } from 'drizzle-orm';
 import { auth } from '@/auth';
 import { db } from '@/db';
 import { activityLog, googleAccounts, nodes, session, spaces, user, users } from '@/db/schema';
-import { ConflictError, NotFoundError, fromBetterAuthError } from '@/lib/errors';
+import { AppError, ConflictError, NotFoundError, fromBetterAuthError } from '@/lib/errors';
 import { generateTempPassword } from '@/lib/generatePassword';
+import { issueInvite } from '@/services/invites';
 import { scheduleChunkCleanup } from '@/services/nodes';
 import { collectOwnerStoredLocations } from '@/services/storage';
 
@@ -38,8 +39,19 @@ export interface CreateMemberInput {
   quotaBytes: number;
 }
 
+/**
+ * Creates a member and returns the **invite link** to hand over (ARCHITECTURE.md §5 "Invite links",
+ * Screens.md Screen 13 part two).
+ *
+ * *This used to return a temporary password*, generated here and read out loud to the member — and every
+ * mitigation around it (forced change on first use, the middleware gate, revoking other sessions) existed
+ * because that premise is bad: a spoken credential is overheard, written down, or pasted into a chat by
+ * whoever was asked to pass it on, and it works from anywhere until it is used. The password below is
+ * still generated, but nobody ever sees it: it exists only so the account has no usable password until the
+ * invite is accepted (src/services/invites.ts).
+ */
 export async function createMember(headers: Headers, input: CreateMemberInput) {
-  const tempPassword = generateTempPassword();
+  const unusablePassword = generateTempPassword();
 
   let created: { user: { id: string } };
   try {
@@ -47,7 +59,7 @@ export async function createMember(headers: Headers, input: CreateMemberInput) {
       headers,
       body: {
         email: input.email,
-        password: tempPassword,
+        password: unusablePassword,
         name: input.displayName,
         // Better Auth's own type only allows "user" | "admin" because we haven't configured a
         // custom `roles` access-control map; at runtime any string is accepted when
@@ -66,13 +78,14 @@ export async function createMember(headers: Headers, input: CreateMemberInput) {
   // admin-specified role/quota on it rather than inserting a second time.
   const [appUser] = await db
     .update(users)
-    // The admin chose this password, so the member has to choose their own before they can do
-    // anything else (Screens.md Screen 13 part two promises exactly that; Screen 3 is where it happens).
-    .set({ role: input.role, quotaBytes: input.quotaBytes, mustChangePassword: true })
+    .set({ role: input.role, quotaBytes: input.quotaBytes })
     .where(eq(users.id, created.user.id))
     .returning();
 
-  return { member: appUser, tempPassword };
+  // Arms the gate, replaces the unusable password with different unusable randomness, and returns the
+  // link. `issueInvite` is the single place that does all three, so creating a member and resetting one
+  // cannot drift apart (Screens.md Screen 14: "reuse that exact pattern").
+  return { member: appUser, invite: await issueInvite(headers, created.user.id) };
 }
 
 export async function updateQuota(userId: string, quotaBytes: number) {
@@ -80,17 +93,25 @@ export async function updateQuota(userId: string, quotaBytes: number) {
   return updated;
 }
 
-export async function resetMemberPassword(headers: Headers, userId: string) {
-  const tempPassword = generateTempPassword();
+/**
+ * Resets a member's way in (`POST /api/members/:id/reset-password`, Screens.md Screen 14).
+ *
+ * *This used to mint a second temporary password.* It now issues a fresh invite link, which is the same
+ * act with the premise removed (ARCHITECTURE.md §5 "Invite links") — and the same function the create path
+ * uses, so the two cannot drift. The route keeps its name: from the admin's side this is still "reset this
+ * person's password", and it still is one — `issueInvite` replaces the stored password with randomness
+ * nobody sees, so the old one stops working immediately rather than when the link is used.
+ *
+ * Any previously outstanding link stops working at the same moment, because the stored nonce hash is
+ * overwritten. That is the property that makes "I sent it to the wrong person" recoverable.
+ */
+export async function reissueMemberInvite(headers: Headers, userId: string) {
   try {
-    await auth.api.setUserPassword({ headers, body: { userId, newPassword: tempPassword } });
+    return await issueInvite(headers, userId);
   } catch (err) {
-    throw fromBetterAuthError(err, "Couldn't reset that member's password.");
+    if (err instanceof AppError) throw err;
+    throw fromBetterAuthError(err, "Couldn't reset that member's access.");
   }
-  // Same handover as creating them (Screens.md Screen 14: "reuse that exact pattern"), so the same
-  // obligation follows — this password was chosen by the admin, and the member replaces it on first use.
-  await db.update(users).set({ mustChangePassword: true }).where(eq(users.id, userId));
-  return tempPassword;
 }
 
 /**

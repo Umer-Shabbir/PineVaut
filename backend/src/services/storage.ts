@@ -10,16 +10,56 @@ import { chunkLocations, chunks, googleAccounts, nodes } from '@/db/schema';
 import { CHUNK_OVERHEAD_BYTES, sealedSizeOf } from '@/lib/chunkCrypto';
 import { openSecret, sealSecret } from '@/lib/crypto';
 import { ConflictError } from '@/lib/errors';
+import { getSetting } from '@/services/settings';
 import * as drive from '@/drive/client';
 import type { DriveSession } from '@/drive/client';
 
 /**
  * Copies of every chunk, on that many *different* Google accounts — ARCHITECTURE.md §7 phase 1:
  * "each chunk is written to 2 different `google_accounts` ... sized so we can lose one entire
- * account and still rebuild". Changing this number is a redundancy decision, so it lives in exactly
- * one place rather than being spread across the allocator.
+ * account and still rebuild".
+ *
+ * **This is the floor and the default, not the setting.** It became admin-tunable with the settings
+ * surface (`src/services/settings.ts` `replicaCount`), and every code path below reads
+ * {@link replicaCount} rather than this constant — but the registry pins the minimum at this value,
+ * because §7's guarantee is that losing one whole account is survivable and a single copy is not.
+ * It stays exported because the removal preflight and the tests both want to name the floor.
  */
 export const REPLICA_COUNT = 2;
+
+/** The configured number of copies (ARCHITECTURE.md §7, `settings.replicaCount`). */
+export async function replicaCount(): Promise<number> {
+  return getSetting('replicaCount');
+}
+
+/**
+ * Bytes PineVault will never take on any one pooled Drive (`settings.driveReserveBytes`).
+ *
+ * A pooled Drive is usually somebody's *own* Drive: `google_accounts.used_bytes` starts at their photos
+ * and their documents, read from Drive's `about.get` when the account was linked (ARCHITECTURE.md §4),
+ * and grows as we charge chunk copies to it. So "free space" without a reserve means "every byte the
+ * owner has left", and filling it stops their Google account working — no attachments, no photo backup,
+ * no Docs. That is a household-visible failure PineVault would have caused on a Drive it was lent.
+ *
+ * Defaults to 0, the behaviour every existing deployment has, so switching it on is an admin's decision
+ * (ARCHITECTURE.md §11).
+ */
+export async function driveReserveBytes(): Promise<number> {
+  return getSetting('driveReserveBytes');
+}
+
+/**
+ * The free space on an account that PineVault is allowed to use, as SQL: what Drive reports free, less
+ * the reserve above, floored at zero.
+ *
+ * One expression shared by the allocator and the removal preflight (`src/services/accounts.ts`) rather
+ * than written twice — the two have to agree, or a removal is approved against room the allocator will
+ * then refuse to use, and the evacuation stalls part-way through with the Drive already marked
+ * `leaving`.
+ */
+export function usableFreeBytes(reserveBytes: number) {
+  return sql<number>`greatest(${googleAccounts.totalBytes} - ${googleAccounts.usedBytes} - ${reserveBytes}, 0)`;
+}
 
 export interface ChunkPlacement {
   googleAccountId: string;
@@ -58,9 +98,13 @@ function persistRefreshedToken(accountId: string): drive.OnTokensRefreshed {
  * Picks the Drives for one chunk's copies: the ones with the most free space that aren't already
  * holding this chunk (ARCHITECTURE.md §3 step 4). Two rows for the same account would look like
  * redundancy while being none, so "different accounts" is the whole point of the exclusion.
+ *
+ * "Free space" here means {@link usableFreeBytes} — what the Drive has left *minus the reserve its
+ * owner is entitled to keep*. A Drive with room only inside its reserve is not a candidate, exactly as
+ * if it were full, which is what makes the headroom a real limit rather than a displayed one.
  */
 async function chooseTargets(byteSize: number, excludeAccountIds: string[]): Promise<string[]> {
-  const freeBytes = sql<number>`${googleAccounts.totalBytes} - ${googleAccounts.usedBytes}`;
+  const freeBytes = usableFreeBytes(await driveReserveBytes());
 
   const candidates = await db
     .select({ id: googleAccounts.id })
@@ -73,9 +117,26 @@ async function chooseTargets(byteSize: number, excludeAccountIds: string[]): Pro
       ),
     )
     .orderBy(desc(freeBytes))
-    .limit(REPLICA_COUNT);
+    .limit(await replicaCount());
 
   return candidates.map((c) => c.id);
+}
+
+/**
+ * How many active Drives could take a copy of something this size right now, reserve included.
+ *
+ * The same question `chooseTargets` asks, without picking anything — so the restore drill and the admin
+ * screens can say "the pool cannot do this" *before* spending Google traffic finding out
+ * (`src/services/restoreDrill.ts`). Sharing the expression is the point: an answer computed differently
+ * here would tell an admin a drill will work and then have it fail on its second step.
+ */
+export async function countActiveAccountsWithRoom(byteSize: number): Promise<number> {
+  const freeBytes = usableFreeBytes(await driveReserveBytes());
+  const [row] = await db
+    .select({ count: sql<string>`count(*)` })
+    .from(googleAccounts)
+    .where(and(eq(googleAccounts.status, 'active'), gte(freeBytes, byteSize)));
+  return Number(row?.count ?? 0);
 }
 
 /**
@@ -88,10 +149,15 @@ async function chooseTargets(byteSize: number, excludeAccountIds: string[]): Pro
  * guarantee in ARCHITECTURE.md §7 without anyone noticing (AGENTS.md §12 "fail safe").
  */
 export async function placeChunk(chunkId: string, blob: Buffer): Promise<ChunkPlacement[]> {
+  const wanted = await replicaCount();
   const targets = await chooseTargets(blob.length, []);
-  if (targets.length < REPLICA_COUNT) {
+  if (targets.length < wanted) {
+    // Names the reserve when one is set, because otherwise this refusal is unexplainable from a Drive
+    // that visibly has gigabytes left (DESIGN.md §6.5 — a refusal has to say what would fix it).
+    const reserve = await driveReserveBytes();
     throw new ConflictError(
-      `This file needs room on ${REPLICA_COUNT} different Drives in the pool and there aren't ${REPLICA_COUNT} with space right now.`,
+      `This file needs room on ${wanted} different Drives in the pool and there aren't ${wanted} with space right now.` +
+        (reserve > 0 ? ' Each Drive is also being kept partly free by a household setting.' : ''),
     );
   }
 
@@ -129,6 +195,8 @@ export interface StoredChunk {
   sizeBytes: number;
   nonce: string;
   checksum: string;
+  /** Which keyring entry sealed it (ARCHITECTURE.md §6) — a label, never key material. */
+  keyId: string;
   placements: ChunkPlacement[];
   /** Ciphertext length — what the target Drives actually spend, which is what the pool counts. */
   storedBytes: number;
@@ -149,6 +217,7 @@ export async function commitChunks(nodeId: string, stored: StoredChunk[]): Promi
         sizeBytes: chunk.sizeBytes,
         nonce: chunk.nonce,
         checksum: chunk.checksum,
+        keyId: chunk.keyId,
       });
       for (const placement of chunk.placements) {
         await tx.insert(chunkLocations).values({
@@ -248,6 +317,9 @@ export async function getChunkMap(nodeId: string) {
       nonce: chunks.nonce,
       checksum: chunks.checksum,
       sizeBytes: chunks.sizeBytes,
+      // Which key opens this one. A pool part-way through a rewrap has chunks under two keys at once
+      // and downloads must keep working throughout, which is what carrying it per row buys.
+      keyId: chunks.keyId,
     })
     .from(chunks)
     .where(eq(chunks.nodeId, nodeId))
@@ -360,6 +432,47 @@ async function addChunkCopy(
   return { googleAccountId: target, remotePath };
 }
 
+/**
+ * Restores one named chunk to {@link replicaCount} copies, rather than scanning the pool for whatever
+ * is short.
+ *
+ * Exists for the restore drill (`src/services/restoreDrill.ts`), which has to prove that *its own* chunk
+ * was rebuilt — `rebuildUnderReplicatedChunks` would happily repair somebody else's chunk in the same
+ * pass and report success, which is not the same assertion. Returns how many copies it added, so the
+ * caller can tell "already fine" from "repaired".
+ */
+export async function rebuildChunkCopies(chunkId: string): Promise<number> {
+  const wanted = await replicaCount();
+  const holders = await locationsOf(chunkId);
+  if (holders.length === 0) {
+    throw new ConflictError('That piece has no copy left anywhere, so there is nothing to rebuild it from.');
+  }
+
+  let added = 0;
+  while (holders.length < wanted) {
+    const copy = await addChunkCopy(chunkId, holders);
+    if (!copy) throw new ConflictError('No other Drive in the pool has room for another copy right now.');
+    holders.push(copy);
+    added += 1;
+  }
+  return added;
+}
+
+/**
+ * Asks Google whether one copy is still there, through this module's own token handling.
+ *
+ * The drill needs it to *prove* a copy is gone after destroying it, and to prove both are gone after
+ * cleaning up. Kept here rather than in the drill so `driveSession` stays private and no second module
+ * opens a stored token (ARCHITECTURE.md §2).
+ */
+export async function checkCopyPresence(location: ChunkPlacement): Promise<drive.CopyPresence> {
+  return drive.checkChunkPresence(
+    await driveSession(location.googleAccountId),
+    location.remotePath,
+    persistRefreshedToken(location.googleAccountId),
+  );
+}
+
 /** Everywhere a chunk currently has a copy. */
 async function locationsOf(chunkId: string, excludeAccountId?: string): Promise<ChunkPlacement[]> {
   return db
@@ -391,7 +504,7 @@ async function relocateCopy(
   // Already covered — an earlier pass got this far before stopping, so there is nothing to write
   // and this copy is simply surplus. Skipping the transfer is what makes the job resumable without
   // over-replicating or double-charging.
-  if (elsewhere.length < REPLICA_COUNT) {
+  if (elsewhere.length < (await replicaCount())) {
     const added = await addChunkCopy(copy.chunkId, [
       { googleAccountId: outgoingAccountId, remotePath: copy.remotePath },
       ...elsewhere,
@@ -458,21 +571,31 @@ export interface UnderReplicatedChunk {
  * Chunks with fewer than {@link REPLICA_COUNT} copies — ARCHITECTURE.md §7's rebuild query, and the
  * count behind Screen 9's "files that currently exist in only one copy".
  *
- * A `left join` rather than an inner one, and counting locations rather than rows, so a chunk that has
- * lost *every* copy still shows up. Those are the ones that matter most and the ones an inner join
- * would silently hide.
+ * A `left join` rather than an inner one, so a chunk that has lost *every* copy still shows up. Those
+ * are the ones that matter most and the ones an inner join would silently hide — which is why the
+ * count below is over `google_account_id` and not over `chunk_locations.id`: a left join produces one
+ * NULL row for a chunk with no locations at all, and `count()` of a NULL column is 0 where `count()`
+ * of the row would be 1. Counting the id would report an unrecoverable chunk as having one copy.
+ *
+ * **`distinct`, because what the guarantee is about is accounts, not rows.** Two rows naming the same
+ * Drive are one copy for every purpose that matters here. Migration `0005` makes that pair unique so
+ * the situation cannot arise going forward, but this query is also what would *find* it on a database
+ * written before that index existed — counting rows there reports the damage as health, and a chunk
+ * nothing reports is a chunk nothing repairs.
  */
 export async function findUnderReplicatedChunks(limit = 50): Promise<UnderReplicatedChunk[]> {
+  const wanted = await replicaCount();
+  const distinctHolders = sql<string>`count(distinct ${chunkLocations.googleAccountId})`;
   const rows = await db
     .select({
       chunkId: chunks.id,
       nodeId: chunks.nodeId,
-      copies: sql<string>`count(${chunkLocations.id})`,
+      copies: distinctHolders,
     })
     .from(chunks)
     .leftJoin(chunkLocations, eq(chunkLocations.chunkId, chunks.id))
     .groupBy(chunks.id, chunks.nodeId)
-    .having(sql`count(${chunkLocations.id}) < ${REPLICA_COUNT}`)
+    .having(sql`count(distinct ${chunkLocations.googleAccountId}) < ${wanted}`)
     .limit(limit);
 
   return rows.map((r) => ({ ...r, copies: Number(r.copies) }));
@@ -498,10 +621,15 @@ export interface RedundancyCounts {
  * why nothing here filters on `nodes.state`.
  */
 export async function countRedundancyGaps(): Promise<RedundancyCounts> {
+  // `count(distinct google_account_id)`, for the two reasons spelled out on
+  // `findUnderReplicatedChunks`: it keeps a chunk with no locations at 0 rather than 1 under the left
+  // join, and it counts *accounts* rather than rows, so two rows naming one Drive are the single copy
+  // they actually are. Screen 9 is the admin's only view of redundancy — it reporting "healthy" over
+  // a single-homed chunk is the one wrong answer this figure must never give.
   const perChunk = db
     .select({
       nodeId: chunks.nodeId,
-      copies: sql<number>`count(${chunkLocations.id})`.as('copies'),
+      copies: sql<number>`count(distinct ${chunkLocations.googleAccountId})`.as('copies'),
     })
     .from(chunks)
     .leftJoin(chunkLocations, eq(chunkLocations.chunkId, chunks.id))
@@ -510,7 +638,7 @@ export async function countRedundancyGaps(): Promise<RedundancyCounts> {
 
   const [row] = await db
     .select({
-      underReplicatedFiles: sql<string>`count(distinct ${perChunk.nodeId}) filter (where ${perChunk.copies} < ${REPLICA_COUNT})`,
+      underReplicatedFiles: sql<string>`count(distinct ${perChunk.nodeId}) filter (where ${perChunk.copies} < ${await replicaCount()})`,
       unrecoverableFiles: sql<string>`count(distinct ${perChunk.nodeId}) filter (where ${perChunk.copies} = 0)`,
     })
     .from(perChunk);
@@ -544,6 +672,7 @@ export interface RebuildReport {
  */
 export async function rebuildUnderReplicatedChunks(limit = 50): Promise<RebuildReport> {
   const report: RebuildReport = { repaired: 0, noRoom: 0, unrecoverable: 0 };
+  const wanted = await replicaCount();
 
   for (const chunk of await findUnderReplicatedChunks(limit)) {
     const holders = await locationsOf(chunk.chunkId);
@@ -553,7 +682,7 @@ export async function rebuildUnderReplicatedChunks(limit = 50): Promise<RebuildR
     }
 
     let short = false;
-    while (holders.length < REPLICA_COUNT) {
+    while (holders.length < wanted) {
       const added = await addChunkCopy(chunk.chunkId, holders);
       if (!added) {
         short = true;

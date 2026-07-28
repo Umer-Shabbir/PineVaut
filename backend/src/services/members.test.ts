@@ -18,7 +18,16 @@ vi.mock('@/jobs/queue', () => ({
   QUEUE_CHUNK_CLEANUP: 'chunk-cleanup',
   QUEUE_ACCOUNT_EVACUATION: 'account-evacuation',
   QUEUE_HOUSEKEEPING: 'housekeeping',
-  HOUSEKEEPING_TASKS: ['rebuild-scan', 'token-check', 'reservation-sweep'],
+  QUEUE_RESTORE_DRILL: 'restore-drill',
+  HOUSEKEEPING_TASKS: [
+    'rebuild-scan',
+    'token-check',
+    'reservation-sweep',
+    'trash-purge',
+    'metadata-backup',
+    'integrity-scan',
+    'key-rewrap',
+  ],
 }));
 
 vi.mock('@/drive/client', () => ({
@@ -303,62 +312,72 @@ describe('createMember — the admin sets role and allowance', () => {
     expect(row.quotaBytes).toBe(3 * ONE_GIB);
   });
 
-  it('requires the new member to replace the password the admin chose for them', async () => {
+  it('holds the new member behind the password gate until they choose their own', async () => {
     const { member } = await create('member', ONE_GIB);
 
-    // Screens.md Screen 13 part two promises exactly this, and Screen 3 is where it happens.
+    // Screens.md Screen 13 part two promises exactly this. It is belt-and-braces now that nobody is given
+    // a working password at all — but it is the barrier if a session ever exists while the flag is set.
     const [row] = await db.select().from(users).where(eq(users.id, member.id));
     expect(row.mustChangePassword).toBe(true);
   });
 
-  it('hands back a temporary password that actually works, once', async () => {
-    const { member, tempPassword } = await create('member', ONE_GIB);
+  it('hands back an invite link instead of a password, and no usable password exists', async () => {
+    const { member, invite } = await create('member', ONE_GIB);
     const [identity] = await db.select({ email: user.email }).from(user).where(eq(user.id, member.id));
 
-    expect(tempPassword).toHaveLength(14);
-    const signedIn = await auth.api.signInEmail({ body: { email: identity.email, password: tempPassword } });
-    expect(signedIn.user.id).toBe(member.id);
+    expect(invite.url).toContain('/invite/');
+    expect(new Date(invite.expiresAt).getTime()).toBeGreaterThan(Date.now());
+
+    // The whole point of the change (ARCHITECTURE.md §5 "Invite links"): there is no spoken credential,
+    // so the one an admin would previously have read out cannot be signed in with — because it does not
+    // exist. Only the invite can set one.
+    await expect(
+      auth.api.signInEmail({ body: { email: identity.email, password: PASSWORD } }),
+    ).rejects.toThrow();
   });
 
-  it('never stores the temporary password in a readable form', async () => {
-    const { member, tempPassword } = await create('member', ONE_GIB);
+  it('stores only a hash of the invite, never anything a link can be rebuilt from', async () => {
+    const { member, invite } = await create('member', ONE_GIB);
+    const token = invite.url.split('/invite/')[1];
 
-    // The only copy is the argon2 hash Better Auth wrote (auth/index.ts). Nothing in our own tables,
-    // and nothing anywhere that could hand it back a second time.
     const [row] = await db.select().from(users).where(eq(users.id, member.id));
-    expect(JSON.stringify(row)).not.toContain(tempPassword);
+    expect(row.inviteTokenHash).toBeTruthy();
+    // AGENTS.md §2 #6's posture applied to a credential rather than a key: a database row on its own must
+    // not be turnable into a working link, so neither the token nor its nonce is in it.
+    expect(JSON.stringify(row)).not.toContain(token);
 
     const roster = await membersService.listMembers();
-    expect(JSON.stringify(roster)).not.toContain(tempPassword);
+    expect(JSON.stringify(roster)).not.toContain(token);
     // And no field on the roster is a credential in the first place.
     const mine = roster.find((m) => m.id === member.id);
     expect(Object.keys(mine ?? {})).toEqual(
-      expect.not.arrayContaining(['password', 'tempPassword', 'passwordHash']),
+      expect.not.arrayContaining(['password', 'tempPassword', 'passwordHash', 'inviteTokenHash']),
     );
   });
 
-  it('never logs it either', async () => {
+  it('never logs the invite either', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    const { tempPassword } = await create('member', ONE_GIB);
+    const { invite } = await create('member', ONE_GIB);
+    const token = invite.url.split('/invite/')[1];
 
-    // AGENTS.md §2 #5. A password read out loud over the kitchen table is bad enough without it also
-    // sitting in the host's log for the life of the deployment.
+    // AGENTS.md §2 #5. A link that sets somebody's password is a credential for as long as it is unused,
+    // and a host's log outlives the invite by months.
     const everything = [...log.mock.calls, ...warn.mock.calls, ...error.mock.calls].flat().map(String).join(' ');
-    expect(everything).not.toContain(tempPassword);
+    expect(everything).not.toContain(token);
 
     log.mockRestore();
     warn.mockRestore();
     error.mockRestore();
   });
 
-  it('gives a different password to every member', async () => {
+  it('gives a different link to every member', async () => {
     const first = await create('member', ONE_GIB);
     const second = await create('member', ONE_GIB);
 
-    expect(first.tempPassword).not.toBe(second.tempPassword);
+    expect(first.invite.url).not.toBe(second.invite.url);
   });
 
   it('refuses an email that is already in the household', async () => {
@@ -404,41 +423,47 @@ describe('updateQuota', () => {
   });
 });
 
-describe('resetMemberPassword', () => {
-  it('issues a new working password and puts the member back on Screen 3', async () => {
-    const { id, email } = await signUp('resettable', 'Forgot Their Password');
+describe('reissueMemberInvite', () => {
+  it('issues a fresh link and puts the member back behind the gate', async () => {
+    const { id } = await signUp('resettable', 'Forgot Their Password');
     adHocIds.push(id);
     await db.update(users).set({ mustChangePassword: false }).where(eq(users.id, id));
 
-    const tempPassword = await membersService.resetMemberPassword(adminHeaders, id);
+    const invite = await membersService.reissueMemberInvite(adminHeaders, id);
 
-    expect(tempPassword).toHaveLength(14);
-    expect(tempPassword).not.toBe(PASSWORD);
-    const signedIn = await auth.api.signInEmail({ body: { email, password: tempPassword } });
-    expect(signedIn.user.id).toBe(id);
-
-    // Somebody else chose this password, so the same obligation follows as when a member is created
+    expect(invite.url).toContain('/invite/');
+    // Somebody else initiated this, so the same obligation follows as when a member is created
     // (Screens.md Screen 14: "reuse that exact pattern").
     const [row] = await db.select().from(users).where(eq(users.id, id));
     expect(row.mustChangePassword).toBe(true);
+    expect(row.inviteTokenHash).toBeTruthy();
   });
 
-  it('invalidates the password it replaced', async () => {
+  it('invalidates the password it replaced immediately, not when the link is used', async () => {
     const { id, email } = await signUp('replaced', 'Password Replaced');
     adHocIds.push(id);
 
-    await membersService.resetMemberPassword(adminHeaders, id);
+    await membersService.reissueMemberInvite(adminHeaders, id);
 
+    // The reason an admin resets access is usually that something is wrong with the account, so the old
+    // way in has to close now — not once the member gets round to opening their link.
     await expect(auth.api.signInEmail({ body: { email, password: PASSWORD } })).rejects.toThrow();
   });
 
-  it('issues a different password every time it is asked', async () => {
+  it('replaces the previous link, so a mis-sent one stops working', async () => {
     const { id } = await signUp('twice', 'Reset Twice');
     adHocIds.push(id);
 
-    const first = await membersService.resetMemberPassword(adminHeaders, id);
-    const second = await membersService.resetMemberPassword(adminHeaders, id);
+    const first = await membersService.reissueMemberInvite(adminHeaders, id);
+    const second = await membersService.reissueMemberInvite(adminHeaders, id);
 
-    expect(first).not.toBe(second);
+    expect(first.url).not.toBe(second.url);
+    // Re-issuing overwrites the stored nonce hash, which is what makes "I sent it to the wrong person"
+    // recoverable rather than a reason to remove and recreate the member.
+    const { describeInvite } = await import('@/services/invites');
+    await expect(describeInvite(first.url.split('/invite/')[1])).rejects.toThrow();
+    await expect(describeInvite(second.url.split('/invite/')[1])).resolves.toMatchObject({
+      displayName: 'Reset Twice',
+    });
   });
 });

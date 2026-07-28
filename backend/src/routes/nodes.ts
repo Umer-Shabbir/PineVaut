@@ -52,6 +52,39 @@ nodesRouter.get('/', async (req, res, next) => {
   }
 });
 
+/**
+ * The member's trash (DESIGN.md §4.6).
+ *
+ * **Must stay above `GET /:id`.** Express matches in registration order, and below it `/trash` would
+ * be read as a node id and rejected as a malformed uuid — the same ordering constraint
+ * `GET /api/accounts/pool-health` carries, and the same reason.
+ */
+nodesRouter.get('/trash', async (req, res, next) => {
+  try {
+    const entries = await nodesService.listTrash(req.authUser!.id);
+    res.json({
+      trash: entries.map((entry) => ({
+        node: toDto(entry.node),
+        deletedAt: (entry.node.deletedAt ?? new Date()).toISOString(),
+        fileCount: entry.fileCount,
+        sizeBytes: entry.sizeBytes,
+        purgeAfter: entry.purgeAfter,
+      })),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** Purges everything in the member's own trash. The only bulk irreversible act they have. */
+nodesRouter.post('/trash/empty', async (req, res, next) => {
+  try {
+    res.json({ purged: await nodesService.emptyTrash(req.authUser!.id) });
+  } catch (err) {
+    next(err);
+  }
+});
+
 const idParamSchema = z.object({ id: z.uuid() });
 
 nodesRouter.get('/:id', async (req, res, next) => {
@@ -125,11 +158,34 @@ nodesRouter.patch('/:id', async (req, res, next) => {
   }
 });
 
+/**
+ * Delete means **move to the trash** now (DESIGN.md §4.6), which is why this stays `DELETE /:id` with
+ * the same `204`: it is what the member asked for, and the frontend needs no new verb for the ordinary
+ * case. `?permanent=true` is the second act, and it only ever applies to something already in the
+ * trash — `purgeNode` refuses a live node outright rather than treating the flag as a shortcut past
+ * the safety net.
+ */
+const deleteQuerySchema = z.object({ permanent: z.enum(['true', 'false']).optional() });
+
 nodesRouter.delete('/:id', async (req, res, next) => {
   try {
     const { id } = idParamSchema.parse(req.params);
-    await nodesService.deleteNode(req.authUser!.id, id);
+    const { permanent } = deleteQuerySchema.parse(req.query);
+
+    if (permanent === 'true') await nodesService.purgeNode(req.authUser!.id, id);
+    else await nodesService.trashNode(req.authUser!.id, id);
+
     res.status(204).end();
+  } catch (err) {
+    next(err);
+  }
+});
+
+nodesRouter.post('/:id/restore', async (req, res, next) => {
+  try {
+    const { id } = idParamSchema.parse(req.params);
+    const node = await nodesService.restoreNode(req.authUser!.id, id);
+    res.json({ node: toDto(node) });
   } catch (err) {
     next(err);
   }
@@ -158,10 +214,13 @@ nodesRouter.post('/bulk-move', async (req, res, next) => {
 
 const bulkDeleteSchema = z.object({ ids: z.array(z.uuid()).min(1) });
 
+// Keeps its name: from the member's side this is still "delete these", and it goes where a single
+// delete goes — the trash. There is deliberately no bulk *permanent* delete; emptying the trash is the
+// one bulk irreversible act, and it is reached from the screen that shows what is about to go.
 nodesRouter.post('/bulk-delete', async (req, res, next) => {
   try {
     const body = bulkDeleteSchema.parse(req.body);
-    await nodesService.bulkDelete(req.authUser!.id, body.ids);
+    await nodesService.bulkTrash(req.authUser!.id, body.ids);
     res.status(204).end();
   } catch (err) {
     next(err);

@@ -1,6 +1,6 @@
 // /api/members/* (ARCHITECTURE.md §8, DESIGN.md §4.4) — admin-only household roster management.
 import { api } from '@/api/client';
-import type { HouseholdMember, MemberActivityEntry } from '@/types/members';
+import type { HouseholdMember, MemberActivityEntry, MemberInvite } from '@/types/members';
 import type { UserRole } from '@/types/session';
 
 export function listMembers(): Promise<HouseholdMember[]> {
@@ -16,7 +16,8 @@ export interface CreateMemberInput {
 
 export interface CreateMemberResult {
   member: { id: string; role: UserRole; quotaBytes: number };
-  tempPassword: string;
+  /** The handover — a single-use link, not a password (ARCHITECTURE.md §5 "Invite links"). */
+  invite: MemberInvite;
 }
 
 export function createMember(input: CreateMemberInput): Promise<CreateMemberResult> {
@@ -29,8 +30,13 @@ export function updateQuota(id: string, quotaBytes: number): Promise<{ id: strin
     .then((res) => res.member);
 }
 
-export function resetMemberPassword(id: string): Promise<string> {
-  return api.post<{ tempPassword: string }>(`/members/${id}/reset-password`).then((res) => res.tempPassword);
+/**
+ * Keeps its name because that is still what it does from the admin's side — the member's password stops
+ * working immediately. What comes back is a fresh invite link rather than a password, and issuing it also
+ * cancels any link that was already outstanding.
+ */
+export function resetMemberPassword(id: string): Promise<MemberInvite> {
+  return api.post<{ invite: MemberInvite }>(`/members/${id}/reset-password`).then((res) => res.invite);
 }
 
 export function removeMember(id: string): Promise<void> {

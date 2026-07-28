@@ -2,12 +2,14 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
 import { AppShell } from '@/components/AppShell';
 import { Button } from '@/components/Button';
+import { Card } from '@/components/Card';
 import { StatusPill } from '@/components/StatusPill';
 import { QuotaBar } from '@/components/QuotaBar';
 import { FormBanner } from '@/components/FormBanner';
 import { EmptyState } from '@/components/EmptyState';
 import { BottomSheet } from '@/components/BottomSheet';
 import { AddMemberDialog } from '@/components/AddMemberDialog';
+import { PageHeader } from '@/components/PageHeader';
 import { ChangeAllowanceDialog } from '@/components/ChangeAllowanceDialog';
 import { ResetPasswordDialog } from '@/components/ResetPasswordDialog';
 import { RemoveMemberDialog } from '@/components/RemoveMemberDialog';
@@ -19,7 +21,7 @@ import { formatBytes, formatRelativeTime, initials } from '@/lib/format';
 import * as membersApi from '@/api/members';
 import * as accountsApi from '@/api/accounts';
 import type { PoolAccount } from '@/types/accounts';
-import type { HouseholdMember } from '@/types/members';
+import type { HouseholdMember, MemberInvite } from '@/types/members';
 import type { UserRole } from '@/types/session';
 import './Members.css';
 
@@ -32,7 +34,9 @@ interface NewMemberDetails {
 
 interface CreatedMember {
   displayName: string;
-  tempPassword: string;
+  /** The handover is a single-use link now, not a spoken password (ARCHITECTURE.md §5). */
+  inviteUrl: string;
+  inviteExpiresAt: string;
 }
 
 function MoreIcon() {
@@ -82,7 +86,7 @@ export default function Members() {
   const [resetTarget, setResetTarget] = useState<HouseholdMember | null>(null);
   const [resetSubmitting, setResetSubmitting] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
-  const [resetTempPassword, setResetTempPassword] = useState<string | null>(null);
+  const [resetInvite, setResetInvite] = useState<MemberInvite | null>(null);
 
   const [removeTarget, setRemoveTarget] = useState<HouseholdMember | null>(null);
   const [removeSubmitting, setRemoveSubmitting] = useState(false);
@@ -137,9 +141,13 @@ export default function Members() {
     setAddSubmitting(true);
     setAddError(null);
     try {
-      const { tempPassword } = await membersApi.createMember(details);
+      const { invite } = await membersApi.createMember(details);
       setAddSubmitting(false);
-      setCreatedMember({ displayName: details.displayName, tempPassword });
+      setCreatedMember({
+        displayName: details.displayName,
+        inviteUrl: invite.url,
+        inviteExpiresAt: invite.expiresAt,
+      });
       reload();
     } catch (err) {
       setAddSubmitting(false);
@@ -194,7 +202,7 @@ export default function Members() {
     setAllowanceError(null);
     setRemoveTarget(null);
     setResetError(null);
-    setResetTempPassword(null);
+    setResetInvite(null);
     setResetTarget(member);
   }
 
@@ -203,9 +211,9 @@ export default function Members() {
     setResetSubmitting(true);
     setResetError(null);
     try {
-      const tempPassword = await membersApi.resetMemberPassword(resetTarget.id);
+      const invite = await membersApi.resetMemberPassword(resetTarget.id);
       setResetSubmitting(false);
-      setResetTempPassword(tempPassword);
+      setResetInvite(invite);
     } catch (err) {
       setResetSubmitting(false);
       setResetError(errorMessage(err));
@@ -214,7 +222,7 @@ export default function Members() {
 
   function handleResetDone() {
     setResetTarget(null);
-    setResetTempPassword(null);
+    setResetInvite(null);
     showToast('Reset password');
   }
 
@@ -270,24 +278,22 @@ export default function Members() {
       onUploadClick={() => {}}
     >
       <div className="pv-members">
-        <header className="pv-members__header">
-          <div className="pv-members__heading">
-            <h1 className="pv-members__title">Members</h1>
-            <p className="pv-members__subtitle">
-              People who log into the household vault and manage their own files within their allowance.
-            </p>
-          </div>
-          <Button onClick={openAdd}>Add member</Button>
-        </header>
+        <PageHeader
+          title="Members"
+          description="People who log into the household vault and manage their own files within their allowance."
+          actions={<Button onClick={openAdd}>Add member</Button>}
+        />
 
         {loadState === 'error' && (
-          <EmptyState
-            tone="error"
-            icon={<AlertEmptyIcon />}
-            title="Couldn't load members"
-            description="Something went wrong on our end. Check your connection and try again."
-            action={{ label: 'Try again', onClick: retryLoad }}
-          />
+          <Card>
+            <EmptyState
+              tone="error"
+              icon={<AlertEmptyIcon />}
+              title="Couldn't load members"
+              description="Something went wrong on our end. Check your connection and try again."
+              action={{ label: 'Try again', onClick: retryLoad }}
+            />
+          </Card>
         )}
 
         {loadState !== 'error' && (
@@ -469,7 +475,7 @@ export default function Members() {
         memberName={resetTarget?.displayName ?? ''}
         submitting={resetSubmitting}
         serverError={resetError}
-        tempPassword={resetTempPassword}
+        invite={resetInvite}
         onConfirm={handleConfirmReset}
         onDone={handleResetDone}
         onCancel={handleCancelReset}

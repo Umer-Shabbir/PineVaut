@@ -4,32 +4,8 @@
   gap: var(--space-6);
 }
 
-.pv-members__header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--space-4);
-  flex-wrap: wrap;
-}
-
-.pv-members__heading {
-  max-width: 640px;
-}
-
-.pv-members__title {
-  margin: 0 0 var(--space-2);
-  font-size: var(--text-xl);
-  font-weight: var(--weight-semibold);
-  line-height: var(--leading-heading);
-  color: var(--text);
-  letter-spacing: -0.02em;
-}
-
-.pv-members__subtitle {
-  margin: 0;
-  font-size: var(--text-base);
-  color: var(--text-secondary);
-}
+/* The page's own header/heading/title/subtitle block lived here until 2026-07-28 and is now
+   PageHeader — see the note in that component on why four pages sharing one was overdue. */
 
 .pv-members__allocation {
   margin: 0;
@@ -92,7 +68,7 @@
   gap: var(--space-3);
   text-decoration: none;
   color: inherit;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 
 .pv-member-table__identity:hover .pv-member-table__name {
@@ -193,7 +169,7 @@
   min-width: 0;
   text-decoration: none;
   color: inherit;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 
 .pv-member-cards__identity:focus-visible {

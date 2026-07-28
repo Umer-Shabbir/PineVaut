@@ -109,6 +109,11 @@ export const nodeStateEnum = pgEnum('node_state', ['pending', 'ready', 'error'])
 export const jobStatusEnum = pgEnum('job_status', ['queued', 'active', 'completed', 'failed']);
 export const activityActionEnum = pgEnum('activity_action', ['upload', 'delete']);
 export const activityStatusEnum = pgEnum('activity_status', ['done', 'failed']);
+// How a maintenance pass ended (ARCHITECTURE.md §8 "Scheduled housekeeping"). Three outcomes, not two:
+// `partial` is a pass that ran to completion and still left work undone — a rebuild that found no room,
+// an integrity scan that couldn't reach a Drive. Reporting that as `ok` is how a pool stops repairing
+// itself while the Overview keeps saying it is healthy.
+export const maintenanceOutcomeEnum = pgEnum('maintenance_outcome', ['ok', 'partial', 'failed']);
 
 // Extends Better Auth's `user` (1:1, same id) with app-domain fields only — identity fields
 // (name/email) stay on `user` (ARCHITECTURE.md §4's closing note).
@@ -126,6 +131,21 @@ export const users = pgTable('users', {
   // Defaults to false so applying this migration doesn't lock out anyone who already has an account:
   // an existing row reads as "already chosen", which for everyone who signed themselves up is true.
   mustChangePassword: boolean('must_change_password').notNull().default(false),
+  /**
+   * **The outstanding invite for this member** (migration `0007`, ARCHITECTURE.md §5 "Invite links").
+   *
+   * `invite_token_hash` is the SHA-256 of the random nonce inside the signed link — not the link, and
+   * not anything from which a working link can be built, so a leaked database row does not let anyone
+   * set somebody's password. The signature key stays derived from `BETTER_AUTH_SECRET`
+   * (src/lib/inviteToken.ts), so both halves have to be present for a link to work.
+   *
+   * These two columns are what make the link **single-use and revocable**: accepting it clears them,
+   * so a second attempt with the same link finds nothing to match; issuing a new one overwrites them,
+   * so the previous link stops working the moment the admin re-issues. Both nullable with no default —
+   * a member with no invite outstanding (everyone who has already chosen a password) reads as null.
+   */
+  inviteTokenHash: text('invite_token_hash'),
+  inviteExpiresAt: timestamp('invite_expires_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -213,12 +233,36 @@ export const nodes = pgTable(
     sizeBytes: bigint('size_bytes', { mode: 'number' }),
     mimeType: text('mime_type'),
     state: nodeStateEnum('state').notNull().default('ready'),
+    /**
+     * **Trash** (migration `0006`, DESIGN.md §4.6). Non-null means the member deleted this and it is
+     * recoverable until the retention window expires or they empty the trash. Everything that lists,
+     * moves, renames or uploads into the tree filters on `IS NULL`; only the trash view does not.
+     *
+     * Deleting used to be immediate and irreversible (ARCHITECTURE.md §3 "Delete"), which made every
+     * mis-click in this product permanent. The copies on Drive are *not* released when this is set —
+     * that only happens on purge — which is exactly what makes a restore free rather than something
+     * that has to re-upload anything.
+     */
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
+    /**
+     * Which trashed item this node came down with — itself, for the node the member actually deleted,
+     * and that same id for every descendant that went with it.
+     *
+     * A folder's descendants have to be marked too, or a query that filters `deleted_at IS NULL` would
+     * still list the children of a trashed folder as though they were live. Recording the *root* is
+     * what lets the trash view show one entry per delete instead of one per file, and lets restore put
+     * the whole subtree back in one act, exactly as it went in.
+     */
+    trashedRootId: uuid('trashed_root_id'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
     index('nodes_owner_space_parent_idx').on(t.ownerUserId, t.spaceId, t.parentId),
     index('nodes_parent_idx').on(t.parentId),
+    // The trash view and the retention sweep both ask "what has this owner got in the trash, oldest
+    // first". Without this each is a scan of the whole tree to find the few rows that aren't live.
+    index('nodes_trashed_idx').on(t.ownerUserId, t.deletedAt),
   ],
 );
 
@@ -240,9 +284,47 @@ export const chunks = pgTable(
     sizeBytes: bigint('size_bytes', { mode: 'number' }).notNull(),
     nonce: text('nonce').notNull(),
     checksum: text('checksum').notNull(),
+    /**
+     * **Which master key this chunk's key was derived from** (migration `0006`, ARCHITECTURE.md §6
+     * "Rotating the master key"). Not the key, and not anything from which the key can be recovered —
+     * a short label naming an entry in the keyring the environment supplies, so §2 #6 is untouched.
+     *
+     * Without it there was no rotation path at all: every chunk's key is `HKDF(master, salt=chunk id)`,
+     * so replacing `MASTER_ENCRYPTION_KEY` made every stored file undecryptable with no way to tell
+     * which of them had already been moved across. With it, a chunk says which key opens it, retired
+     * keys stay readable, and `key-rewrap` can re-seal the pool a batch at a time and be interrupted
+     * safely — the label is the resume marker.
+     *
+     * Defaults to `k1`, which is what the single-key deployments that predate this column were using.
+     */
+    keyId: text('key_id').notNull().default('k1'),
+    /**
+     * **When this chunk's bytes were last read back and proved intact** (migration `0007`,
+     * ARCHITECTURE.md §8 `integrity-scan` "deep verify").
+     *
+     * The presence half of the integrity scan only asks Google whether a file *exists*, and uses
+     * `chunk_locations.created_at` as its rotation cursor. Existence is not integrity: a copy can be
+     * present and unreadable — a truncated upload, a byte flipped in transit, or a row whose nonce no
+     * longer matches its blob — and every figure in the product would still report that file as healthy,
+     * because nothing had ever decrypted it.
+     *
+     * So a small sample per pass is downloaded, decrypted and checked against `checksum`. This column
+     * is that sample's cursor: nulls first (never verified), then oldest first, so a pool works through
+     * itself without a cursor table. Nullable with no default — every chunk stored before this existed
+     * reads as "never deep-verified", which is exactly true.
+     */
+    verifiedAt: timestamp('verified_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [uniqueIndex('chunks_node_index_idx').on(t.nodeId, t.index)],
+  (t) => [
+    uniqueIndex('chunks_node_index_idx').on(t.nodeId, t.index),
+    // `key-rewrap` asks for "chunks not yet on the active key" on every batch, and on a pool of any
+    // size that is the whole table scanned to find a shrinking remainder.
+    index('chunks_key_idx').on(t.keyId),
+    // The deep verify asks for "least recently verified first" on every pass. Same argument as the key
+    // index above: without it, finding a handful of rows means reading the whole table.
+    index('chunks_verified_idx').on(t.verifiedAt),
+  ],
 );
 
 // Which physical account holds each copy of a chunk — pooling + redundancy (ARCHITECTURE.md
@@ -262,7 +344,42 @@ export const chunkLocations = pgTable(
     remotePath: text('remote_path').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index('chunk_locations_chunk_idx').on(t.chunkId)],
+  (t) => [
+    index('chunk_locations_chunk_idx').on(t.chunkId),
+    /**
+     * **The redundancy guarantee, as a database constraint** (added migration `0005`).
+     *
+     * ARCHITECTURE.md §7 promises each chunk sits on `REPLICA_COUNT` *different* accounts. Until this
+     * index existed that was enforced only by a read-then-write in `addChunkCopy`
+     * (`src/services/storage.ts`): it reads the current holders, asks `chooseTargets` for an account
+     * that isn't one of them, uploads to Drive, and only then inserts the row. The window between the
+     * read and the insert is **the duration of an 8 MiB Drive upload** — seconds — and two callers can
+     * legitimately be inside it at once, because the evacuation queue and the housekeeping queue have
+     * separate pollers (`src/jobs/queue.ts`). Both then deterministically pick the same target, since
+     * `chooseTargets` orders by free space, and both insert.
+     *
+     * The result is the worst kind of failure: a chunk with two location rows that name **one physical
+     * Drive**. It looks healthy to every count, so nothing repairs it, and losing that one account
+     * loses the file. A unique index turns that race into a failed INSERT for the loser, which pg-boss
+     * retries — the only cost being one surplus blob on Drive, exactly the trade `relocateCopy`
+     * already documents preferring.
+     *
+     * It also closes the second route to the same state: a Drive that ends up with two
+     * `google_accounts` rows (see the address-casing note on `googleAccounts.googleEmail`) is two ids
+     * to `chooseTargets` and one disk in reality.
+     *
+     * *If this index fails to create, do not delete rows to force it through.* A duplicate means a
+     * chunk really is single-homed while being reported as safe, and the copies need re-replicating
+     * onto a genuinely different account first.
+     */
+    uniqueIndex('chunk_locations_chunk_account_idx').on(t.chunkId, t.googleAccountId),
+    /**
+     * Every pool-wide query filters on this column and none could use an index for it: the evacuation
+     * preflight and its batches, `measureAccountLoad`, and the credit-back on delete. On a free-tier
+     * database each of those was a sequential scan of the whole table.
+     */
+    index('chunk_locations_account_idx').on(t.googleAccountId),
+  ],
 );
 
 // Optional mirror of pg-boss queue state for the UI progress view (ActivityPanel/UploadTray on
@@ -303,6 +420,69 @@ export const activityLog = pgTable(
     occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index('activity_log_user_idx').on(t.userId, t.occurredAt)],
+);
+
+/**
+ * **Operator-tunable settings** (migration `0006`, ARCHITECTURE.md §11, DESIGN.md §4.6).
+ *
+ * Every knob in this system used to be an environment variable or a constant in a source file, so the
+ * admin's only levers were per-member quota and the four account actions. Changing the replica count,
+ * the chunk size, how long an abandoned upload holds a quota, or how hard a sign-in can be guessed at
+ * meant editing code and redeploying.
+ *
+ * Deliberately **not** a column per setting: the shape of what is tunable changes far more often than
+ * the shape of a table should, and a migration per knob is how a settings surface stops growing. The
+ * registry in `src/services/settings.ts` owns the names, types, bounds and defaults — this table only
+ * stores the values an admin has actually moved off default, as JSON text. A key with no row here is
+ * at its default, which is also what makes the defaults changeable in code without a data migration.
+ *
+ * Secrets never live here (AGENTS.md §2 #6): those stay in the environment. What this holds is
+ * operational policy, all of it safe to show an admin, none of it safe to let a member near.
+ */
+export const settings = pgTable('settings', {
+  key: text('key').primaryKey(),
+  /** JSON-encoded value. Parsed and bounds-checked against the registry on the way out. */
+  value: text('value').notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  /**
+   * Which admin last moved it. `ON DELETE SET NULL` — a setting outlives the person who changed it,
+   * and removing a member must not be blocked by, or silently revert, a policy they set.
+   */
+  updatedBy: text('updated_by').references(() => users.id, { onDelete: 'set null' }),
+});
+
+/**
+ * **What the scheduled maintenance actually did, and when** (migration `0006`, ARCHITECTURE.md §8).
+ *
+ * ARCHITECTURE.md §9 says the cron pinger is optional and "nothing breaks if the pinger is never set
+ * up; the maintenance simply never runs". That was true and it was the problem: there was no last-run
+ * timestamp, no outcome anywhere, and no way for an admin to tell a pool that is repairing itself from
+ * one that stopped months ago. Screen 9 kept reporting the pool healthy either way.
+ *
+ * One row per task per pass. The Overview reads the newest row per task and, when the newest is older
+ * than the staleness setting (or absent), says so — silence is now a reportable state rather than the
+ * absence of one.
+ */
+export const maintenanceRuns = pgTable(
+  'maintenance_runs',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    /** The housekeeping task discriminator (`src/jobs/queue.ts` `HousekeepingTask`). */
+    task: text('task').notNull(),
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
+    finishedAt: timestamp('finished_at', { withTimezone: true }),
+    outcome: maintenanceOutcomeEnum('outcome').notNull().default('ok'),
+    /**
+     * One plain sentence for the admin — the counts this pass produced, already worded. Written here
+     * rather than assembled in the frontend because the numbers mean different things per task and a
+     * generic renderer would have to know all of them (AGENTS.md §2 #10 keeps that knowledge one side
+     * of the boundary). Never carries a file name, an owner or a Drive address.
+     */
+    summary: text('summary').notNull().default(''),
+    /** Populated only when `outcome` is `failed` — the safe message, never a stack or a token. */
+    error: text('error'),
+  },
+  (t) => [index('maintenance_runs_task_idx').on(t.task, t.startedAt)],
 );
 
 export const usersRelations = relations(users, ({ many }) => ({

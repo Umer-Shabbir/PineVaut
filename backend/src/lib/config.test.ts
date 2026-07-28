@@ -31,6 +31,78 @@ async function loadConfigWith(env: { API_PORT?: string; PORT?: string }) {
   return (await import('@/lib/config')).config;
 }
 
+/** Re-imports `config` with exactly `env` overlaid on the required set. */
+async function loadConfigWithEnv(env: Record<string, string | undefined>) {
+  vi.resetModules();
+  vi.spyOn(process, 'loadEnvFile').mockImplementation(() => {});
+  for (const [key, value] of Object.entries(REQUIRED_ENV)) vi.stubEnv(key, value);
+  for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value as string | undefined);
+  return (await import('@/lib/config')).config;
+}
+
+// `sslmode=require` means verify-full in pg 8 and will mean "encrypt but don't check the certificate"
+// in pg 9 — so leaving Neon's own string as issued is a silent downgrade waiting on a dependency bump
+// (AGENTS.md §12 "fail safe"). It has to be fixed in the string: `ConnectionParameters` parses the
+// connection string *over* the options object, so pg discards an explicit `ssl` that sits beside one.
+describe('config database URLs pin the TLS mode', () => {
+  beforeEach(() => {
+    vi.resetModules();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it('rewrites the mode Neon issues to the semantics it currently has', async () => {
+    const config = await loadConfigWithEnv({
+      DATABASE_URL: 'postgresql://u:p@ep-x.eu-central-1.aws.neon.tech/neondb?sslmode=require',
+    });
+
+    expect(config.databaseUrl).toBe(
+      'postgresql://u:p@ep-x.eu-central-1.aws.neon.tech/neondb?sslmode=verify-full',
+    );
+  });
+
+  it('does the same for the test branch, which is another Neon string', async () => {
+    const config = await loadConfigWithEnv({
+      TEST_DATABASE_URL: 'postgresql://u:p@ep-y.aws.neon.tech/test?sslmode=require',
+    });
+
+    expect(config.testDatabaseUrl).toBe('postgresql://u:p@ep-y.aws.neon.tech/test?sslmode=verify-full');
+  });
+
+  it('leaves an unset test branch unset rather than turning it into a string', async () => {
+    const config = await loadConfigWithEnv({ TEST_DATABASE_URL: undefined });
+
+    expect(config.testDatabaseUrl).toBeUndefined();
+  });
+
+  // A local Postgres has no sslmode at all (AGENTS.md §5), and a mode somebody chose deliberately is
+  // theirs. Only the one Neon hands out is rewritten.
+  it.each([
+    ['a local database with no query string', 'postgres://localhost:5432/pinevault'],
+    ['a mode that was chosen on purpose', 'postgres://localhost/db?sslmode=disable'],
+    ['a mode that already verifies', 'postgres://u:p@host/db?sslmode=verify-full'],
+    ['other parameters beside it', 'postgres://u:p@host/db?application_name=pinevault'],
+  ])('leaves %s alone', async (_label, url) => {
+    const config = await loadConfigWithEnv({ DATABASE_URL: url });
+
+    expect(config.databaseUrl).toBe(url);
+  });
+
+  // The credentials are the part that must survive byte-for-byte: re-serialising a parsed URL is how a
+  // password containing reserved characters gets re-encoded and stops working.
+  it('touches nothing outside the query string', async () => {
+    const url = "postgres://user:p%40ss%3Fword!@host:5432/db?sslmode=require&application_name=pv";
+    const config = await loadConfigWithEnv({ DATABASE_URL: url });
+
+    expect(config.databaseUrl).toBe(
+      "postgres://user:p%40ss%3Fword!@host:5432/db?sslmode=verify-full&application_name=pv",
+    );
+  });
+});
+
 describe('config.apiPort', () => {
   beforeEach(() => {
     vi.resetModules();

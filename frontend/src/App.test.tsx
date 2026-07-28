@@ -27,7 +27,7 @@ vi.mock('@/pages/Members', () => ({ default: () => <div>MEMBERS PAGE</div> }));
 vi.mock('@/pages/MemberDetail', () => ({ default: () => <div>MEMBER DETAIL PAGE</div> }));
 vi.mock('@/pages/Accounts', () => ({ default: () => <div>ACCOUNTS PAGE</div> }));
 vi.mock('@/pages/AddAccount', () => ({ default: () => <div>ADD ACCOUNT PAGE</div> }));
-vi.mock('@/pages/Health', () => ({ default: () => <div>HEALTH PAGE</div> }));
+vi.mock('@/pages/Overview', () => ({ default: () => <div>OVERVIEW PAGE</div> }));
 vi.mock('@/pages/Login', () => ({ default: () => <div>LOGIN PAGE</div> }));
 
 const App = (await import('@/App')).default;
@@ -80,7 +80,7 @@ describe('RequireAdmin — admin surfaces are admin-only', () => {
     ['/members/abc', 'MEMBER DETAIL PAGE'],
     ['/accounts', 'ACCOUNTS PAGE'],
     ['/accounts/add', 'ADD ACCOUNT PAGE'],
-    ['/health', 'HEALTH PAGE'],
+    ['/overview', 'OVERVIEW PAGE'],
   ];
 
   it.each(adminRoutes)('lets an admin reach %s', async (path, marker) => {

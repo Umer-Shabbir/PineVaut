@@ -1,11 +1,9 @@
-.pv-account-card {
+/* The surface, border and radius come from Card now; what is left here is the card's own layout.
+   The body is the flex column, not the card, so the rules below hang off it. */
+.pv-account-card > .pv-card__body {
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
-  padding: var(--space-4);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-card);
 }
 
 .pv-account-card__header {
@@ -38,28 +36,6 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-}
-
-.pv-account-card__bar-track {
-  height: 6px;
-  border-radius: var(--radius-full);
-  background: var(--sunken);
-  border: 1px solid var(--border);
-  overflow: hidden;
-}
-
-.pv-account-card__bar-fill {
-  height: 100%;
-  border-radius: var(--radius-full);
-  transition: width var(--duration-standard) var(--ease-standard);
-}
-
-.pv-account-card__bar-fill--accent {
-  background: var(--accent);
-}
-
-.pv-account-card__bar-fill--warning {
-  background: var(--warning);
 }
 
 .pv-account-card__figures {

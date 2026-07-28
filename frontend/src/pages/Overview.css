@@ -1,0 +1,363 @@
+.pv-overview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.pv-overview__section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+/* ---- storage pool ---- */
+
+/* auto-fit rather than a fixed four columns: the fourth figure's label grows with the member count
+   ("Promised to 12 members"), and this lets it take the room instead of wrapping under itself. */
+.pv-overview__figures {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: var(--space-4);
+  margin-bottom: var(--space-4);
+}
+
+.pv-overview__figure-label {
+  margin: 0 0 var(--space-1);
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+.pv-overview__figure-value {
+  margin: 0;
+  font-size: var(--text-xl);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-heading);
+  letter-spacing: var(--tracking-tight);
+  color: var(--text);
+}
+
+.pv-overview__figure-aside {
+  margin-left: var(--space-2);
+  font-size: var(--text-base);
+  font-weight: var(--weight-regular);
+  color: var(--text-muted);
+}
+
+/* One block per account, sized by the share of the pool it contributes and coloured by whether it
+   can be relied on. The 2px gaps are the card showing through, so the divisions stay visible
+   whatever two tones end up adjacent. */
+.pv-pool-bar {
+  display: flex;
+  gap: 2px;
+  height: 20px;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--sunken);
+}
+
+.pv-pool-bar__segment {
+  height: 100%;
+  min-width: 2px;
+}
+
+.pv-pool-bar__segment--accent {
+  background: var(--accent);
+}
+
+.pv-pool-bar__segment--warning {
+  background: var(--warning);
+}
+
+.pv-pool-bar__segment--danger {
+  background: var(--danger);
+}
+
+.pv-pool-bar__segment--neutral {
+  background: var(--border-strong);
+}
+
+.pv-pool-legend {
+  list-style: none;
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-6);
+}
+
+.pv-pool-legend__item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.pv-pool-legend__swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: var(--radius-sm);
+  flex-shrink: 0;
+}
+
+.pv-pool-legend__swatch--accent {
+  background: var(--accent);
+}
+
+.pv-pool-legend__swatch--warning {
+  background: var(--warning);
+}
+
+.pv-pool-legend__swatch--danger {
+  background: var(--danger);
+}
+
+.pv-pool-legend__swatch--neutral {
+  background: var(--border-strong);
+}
+
+.pv-pool-legend__name {
+  color: var(--text-secondary);
+}
+
+/* The detail is where the legend stops being decorative — it carries the free space, or the reason
+   there isn't a figure, in the same colour as the segment it belongs to. */
+.pv-pool-legend__detail {
+  color: var(--text-muted);
+}
+
+.pv-pool-legend__detail--warning {
+  color: var(--warning);
+  font-weight: var(--weight-medium);
+}
+
+.pv-pool-legend__detail--danger,
+.pv-pool-legend__detail--neutral {
+  color: var(--danger);
+  font-weight: var(--weight-medium);
+}
+
+.pv-overview__over-allocated {
+  margin-top: var(--space-4);
+}
+
+/* ---- needs attention ---- */
+
+.pv-overview__attention {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+/* ---- healthy view ---- */
+
+.pv-overview__healthy,
+.pv-overview__allocation,
+.pv-overview__meters {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.pv-overview__healthy-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.pv-overview__healthy-row:first-child {
+  padding-top: 0;
+}
+
+.pv-overview__healthy-row:last-child {
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+.pv-overview__healthy-identity {
+  min-width: 0;
+}
+
+.pv-overview__healthy-email {
+  margin: 0;
+  font-size: var(--text-base);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.pv-overview__healthy-detail {
+  margin: 2px 0 0;
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.pv-overview__healthy-meter {
+  width: 200px;
+  flex-shrink: 0;
+}
+
+/* ---- allocation view ---- */
+
+.pv-overview__allocation-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.pv-overview__allocation-row:first-child {
+  padding-top: 0;
+}
+
+.pv-overview__allocation-row:last-child {
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+.pv-overview__allocation-name {
+  font-size: var(--text-base);
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pv-overview__allocation-meter {
+  min-width: 0;
+}
+
+.pv-overview__allocation-value {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+/* ---- the two roll-up cards ---- */
+
+.pv-overview__summaries {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-4);
+  align-items: start;
+}
+
+/* Stretch, so the two footer rows line up even when one card lists more rows than the other. */
+.pv-overview__summaries > * {
+  height: 100%;
+}
+
+.pv-overview__count {
+  margin: 0 0 var(--space-3);
+  font-size: var(--text-base);
+  color: var(--text-secondary);
+}
+
+.pv-overview__count strong {
+  font-size: var(--text-xl);
+  font-weight: var(--weight-semibold);
+  letter-spacing: var(--tracking-tight);
+  color: var(--text);
+  margin-right: var(--space-1);
+}
+
+.pv-overview__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.pv-overview__list-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-1) 0;
+}
+
+.pv-overview__list-name {
+  font-size: var(--text-base);
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pv-overview__list-value {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.pv-overview__total {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+.pv-overview__tally {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.pv-overview__tally svg {
+  flex-shrink: 0;
+}
+
+.pv-overview__tally--ok {
+  color: var(--success);
+}
+
+.pv-overview__tally--warn {
+  color: var(--warning);
+}
+
+/* A Drive on its way out is an operation going to plan, not a fault — info, like its pill on
+   Screen 10, and counted apart from both other tallies. */
+.pv-overview__tally--info {
+  color: var(--info);
+}
+
+.pv-overview__meters {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+}
+
+@media (max-width: 768px) {
+  .pv-overview__summaries {
+    grid-template-columns: 1fr;
+  }
+
+  .pv-overview__healthy-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-2);
+  }
+
+  .pv-overview__healthy-meter {
+    width: 100%;
+  }
+
+  .pv-overview__allocation-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .pv-overview__allocation-meter {
+    grid-column: 1 / -1;
+    order: 3;
+  }
+}

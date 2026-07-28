@@ -24,6 +24,10 @@ export const uploadStoreDirectory = path.resolve(process.cwd(), config.tusUpload
  *
  * Setting this is also what enables the store's `expiration` extension, so `deleteExpired()` has
  * something to compare against — with it unset, that call is a no-op.
+ *
+ * **The default, not the setting.** It is admin-tunable now (`src/services/settings.ts`
+ * `uploadExpiryMs`); the store is constructed with this value and {@link applyUploadExpiry} moves it
+ * before each sweep. The constructor argument still matters: it is what turns the extension on at all.
  */
 export const UPLOAD_EXPIRY_MS = 24 * 60 * 60 * 1000;
 
@@ -31,3 +35,15 @@ export const uploadStore = new FileStore({
   directory: uploadStoreDirectory,
   expirationPeriodInMilliseconds: UPLOAD_EXPIRY_MS,
 });
+
+/**
+ * Points the store's own expiry at the configured value before `deleteExpired()` consults it.
+ *
+ * `expirationPeriodInMilliseconds` is a plain public field on `FileStore` (checked against the
+ * installed `@tus/file-store@2.1.0` type declaration, not assumed — AGENTS.md §11), and the sweep is
+ * the only thing that reads it. Assigning before the call is therefore enough, and avoids rebuilding
+ * the datastore that both the tus route and the job runner hold a reference to.
+ */
+export function applyUploadExpiry(ms: number): void {
+  uploadStore.expirationPeriodInMilliseconds = ms;
+}

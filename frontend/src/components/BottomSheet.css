@@ -9,7 +9,7 @@
 .pv-sheet-overlay__scrim {
   position: absolute;
   inset: 0;
-  background: rgba(0, 0, 0, 0.4);
+  background: var(--scrim);
   border: none;
   padding: 0;
   cursor: pointer;

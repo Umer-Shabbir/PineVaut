@@ -24,6 +24,14 @@
   padding: var(--space-6);
 }
 
+/* DESIGN.md §6.3 — cap the content around 1100px so a file table doesn't stretch edge to edge on a
+   wide monitor. Applied once here rather than per page, which is how every page ended up without
+   it except the component sheet. */
+.pv-shell__container {
+  max-width: 1100px;
+  margin-inline: auto;
+}
+
 .pv-fab {
   display: none;
 }
@@ -43,7 +51,7 @@
   .pv-shell__scrim {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.4);
+    background: var(--scrim);
     border: none;
     z-index: 25;
     padding: 0;
@@ -66,7 +74,7 @@
     height: 56px;
     border-radius: var(--radius-full);
     background: var(--accent);
-    color: #ffffff;
+    color: var(--accent-on);
     border: none;
     box-shadow: var(--shadow-md);
     cursor: pointer;

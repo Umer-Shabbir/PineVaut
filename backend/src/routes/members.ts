@@ -39,10 +39,12 @@ const createMemberSchema = z.object({
 membersRouter.post('/', async (req, res, next) => {
   try {
     const body = createMemberSchema.parse(req.body);
-    const { member, tempPassword } = await membersService.createMember(fromNodeHeaders(req.headers), body);
+    const { member, invite } = await membersService.createMember(fromNodeHeaders(req.headers), body);
+    // The invite link, not a password — the whole handover is now one thing to copy and hand over by
+    // whatever channel the household trusts (ARCHITECTURE.md §5 "Invite links").
     res.status(201).json({
       member: { id: member.id, role: member.role, quotaBytes: member.quotaBytes },
-      tempPassword,
+      invite,
     });
   } catch (err) {
     next(err);
@@ -63,11 +65,14 @@ membersRouter.patch('/:id/quota', async (req, res, next) => {
   }
 });
 
+// Keeps its name deliberately: from the admin's side this is still "reset this person's password", and it
+// still is one — the stored password is replaced with randomness nobody sees, so the old one stops working
+// at once, and a fresh single-use link is what comes back (ARCHITECTURE.md §5, §8).
 membersRouter.post('/:id/reset-password', async (req, res, next) => {
   try {
     const { id } = idParamSchema.parse(req.params);
-    const tempPassword = await membersService.resetMemberPassword(fromNodeHeaders(req.headers), id);
-    res.json({ tempPassword });
+    const invite = await membersService.reissueMemberInvite(fromNodeHeaders(req.headers), id);
+    res.json({ invite });
   } catch (err) {
     next(err);
   }

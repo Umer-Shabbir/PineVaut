@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { Button } from '@/components/Button';
+import { Logo } from '@/components/Logo';
 import './DeadEndState.css';
 
 interface DeadEndStateProps {
@@ -21,7 +22,9 @@ interface DeadEndStateProps {
 export function DeadEndState({ icon, title, description, actionLabel, onAction, tone = 'default' }: DeadEndStateProps) {
   return (
     <div className={`pv-deadend${tone === 'error' ? ' pv-deadend--error' : ''}`}>
-      <span className="pv-deadend__brand">PineVault</span>
+      <span className="pv-deadend__brand">
+        <Logo />
+      </span>
       <div className="pv-deadend__icon">{icon}</div>
       <h1 className="pv-deadend__title">{title}</h1>
       <p className="pv-deadend__description">{description}</p>

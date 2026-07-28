@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { Logo } from '@/components/Logo';
 import './AuthCard.css';
 
 interface AuthCardProps {
@@ -12,7 +13,9 @@ export function AuthCard({ title, description, children, footer }: AuthCardProps
   return (
     <div className="pv-auth">
       <div className="pv-auth__card">
-        <div className="pv-auth__brand">PineVault</div>
+        <div className="pv-auth__brand">
+          <Logo />
+        </div>
         <h1 className="pv-auth__title">{title}</h1>
         {description && <p className="pv-auth__description">{description}</p>}
         <div className="pv-auth__body">{children}</div>

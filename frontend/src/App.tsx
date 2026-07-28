@@ -2,8 +2,11 @@ import { Navigate, Outlet, Route, Routes } from 'react-router';
 import Login from '@/pages/Login';
 import Signup from '@/pages/Signup';
 import SetPassword from '@/pages/SetPassword';
+import AcceptInvite from '@/pages/AcceptInvite';
 import Files from '@/pages/Files';
-import Health from '@/pages/Health';
+import Trash from '@/pages/Trash';
+import Overview from '@/pages/Overview';
+import Settings from '@/pages/Settings';
 import Members from '@/pages/Members';
 import MemberDetail from '@/pages/MemberDetail';
 import Accounts from '@/pages/Accounts';
@@ -18,10 +21,15 @@ import { useAuthOutletContext } from '@/lib/authContext';
 /**
  * Golden rule §2 #4 applied to routing: no page below this renders without a real session.
  *
- * It also stands in for Screens.md Screen 3. A member whose password was set by the admin gets that
+ * It also stands in for Screens.md Screen 3. A member whose password was set by somebody else gets that
  * screen *instead of* the route they asked for — not layered over it, so the app shell isn't visible
  * behind it and there is nothing to navigate back to. Every route below is covered because the check
  * sits above the Outlet rather than on any one page.
+ *
+ * *Since invite links replaced temporary passwords (ARCHITECTURE.md §5), this is a backstop rather than
+ * the normal path.* A member created or reset by an admin has no working password at all, so they arrive
+ * through `/invite/:token` and never see Screen 3. It stays because the flag can still be set on a session
+ * that survived a reset — revoking those sessions is best-effort — and in that case this is the barrier.
  *
  * This mirrors the real gate rather than being it: the backend refuses every route but `/api/me` while
  * the flag is set (backend/src/auth/middleware.ts), so bypassing this in the browser buys nothing.
@@ -34,7 +42,7 @@ function RequireAuth() {
   return <Outlet context={{ user, refreshUser: refresh }} />;
 }
 
-/** DESIGN.md §2: admin-only surfaces (Members, Accounts, Health) — a member is bounced to Forbidden. */
+/** DESIGN.md §2: admin-only surfaces (Overview, Members, Accounts) — a member is bounced to Forbidden. */
 function RequireAdmin() {
   const context = useAuthOutletContext();
   if (context.user.role !== 'admin') return <Navigate to="/forbidden" replace />;
@@ -46,16 +54,27 @@ export default function App() {
     <Routes>
       <Route path="/login" element={<Login />} />
       <Route path="/signup" element={<Signup />} />
+      {/* Outside RequireAuth by necessity: whoever opens this has no session and no password to get one
+          with. The signed single-use token in the path is the credential, and it buys nothing but setting
+          this one member's password (ARCHITECTURE.md §5 "Invite links"). */}
+      <Route path="/invite/:token" element={<AcceptInvite />} />
 
       <Route element={<RequireAuth />}>
         <Route path="/files" element={<Files />} />
+        {/* Every member's own trash (DESIGN.md §4.6) — not admin-only: it holds their files, and the
+            server scopes it to the session, so there is nothing here for an admin to administer. */}
+        <Route path="/trash" element={<Trash />} />
 
         <Route element={<RequireAdmin />}>
           <Route path="/members" element={<Members />} />
           <Route path="/members/:id" element={<MemberDetail />} />
           <Route path="/accounts" element={<Accounts />} />
           <Route path="/accounts/add" element={<AddAccount />} />
-          <Route path="/health" element={<Health />} />
+          {/* Renamed from /health on 2026-07-28 with the screen itself: the docs always called
+              this the admin overview, and the URL now agrees with the nav label. */}
+          <Route path="/overview" element={<Overview />} />
+          {/* Household-wide policy, so admin-only for the same reason /accounts is (DESIGN.md §2). */}
+          <Route path="/settings" element={<Settings />} />
         </Route>
       </Route>
 

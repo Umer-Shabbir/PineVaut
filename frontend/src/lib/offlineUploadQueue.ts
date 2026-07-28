@@ -31,6 +31,29 @@ export interface UploadQueueStore {
   all(): Promise<QueuedUpload[]>;
   put(entry: QueuedUpload): Promise<void>;
   remove(id: string): Promise<void>;
+  /** Empties the whole store. Used by sign-out — see {@link forgetQueuedUploads}. */
+  clear(): Promise<void>;
+}
+
+/**
+ * Drops every queued upload, whoever queued it. Called on sign-out.
+ *
+ * This exists because a queued entry is the heaviest thing this app keeps on disk: a real `File`, so the
+ * member's **plaintext bytes**, plus its name and the space and folder it was headed for. ARCHITECTURE.md
+ * §2 promises cached member data is "cleared on sign-out — including when the sign-out request itself
+ * fails, because 'their file names stop being readable on this device' is the half of that promise which
+ * needs no network". That promise was kept for `localStorage` and silently not kept here, so on the shared
+ * household browser the §2 scenario played out exactly as written: member A signs out, member B signs in,
+ * and A's queued files are still sitting there — with a far larger quota than `localStorage` ever had.
+ *
+ * Unscoped, like `forgetEverything`, and for the same reason: sign-out is precisely when we may not know
+ * whose data is lying around (an expired session, a member removed while signed in). Losing a queued
+ * upload is a cost — it has to be re-picked after signing back in — but it is the right side of
+ * AGENTS.md §12 "fail safe", because the alternative is one member's file bytes surviving into another
+ * member's session.
+ */
+export async function forgetQueuedUploads(store: UploadQueueStore): Promise<void> {
+  await store.clear();
 }
 
 /**

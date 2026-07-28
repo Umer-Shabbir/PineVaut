@@ -165,6 +165,11 @@ to `revoked`, and the sweep releases a stale `pending` node. New env usage docum
 
 ## 4 — Real pool-health figures on the admin overview
 
+> *File moved 2026-07-28.* `pages/Health.tsx` is now `pages/Overview.tsx` and the route is
+> `/overview` — the docs always called this screen the admin overview, and the design pass made the
+> label, the file and the URL agree. The two attention items described below are unchanged; they are
+> the redundancy pair in `attentionItems`. Paths below are left as they were written.
+
 - [x] **Replace the hardcoded under-replicated count** — done 2026-07-27. `countRedundancyGaps`
       (`services/storage.ts`) counts *files* with a chunk below `REPLICA_COUNT`, and separately those
       with a chunk that has no copy at all; served by `GET /api/accounts/pool-health` and rendered as
@@ -904,3 +909,210 @@ then hit a new blocker created by the project's own progress.
 
       Docs updated in the same change: `ARCHITECTURE.md` §4 (the enum and why it is load-bearing) and §8
       (`DELETE /:id` is safe to repeat), `Screens.md` (both post-hoc state additions, together).
+
+---
+
+## 12 — The three structural gaps — 2026-07-28
+
+Not from this plan's original queue. The user named three things missing across the whole product,
+each of which is a *shape* problem rather than a feature gap, and all three are now closed.
+
+- [x] **No settings surface anywhere, for anyone.** Every tunable was an environment variable or a
+      constant in a source file — `REPLICA_COUNT`, `CHUNK_SIZE_BYTES`, `UPLOAD_EXPIRY_MS`,
+      `DEFAULT_MEMBER_QUOTA_BYTES`, the Drive client's `MAX_ATTEMPTS`, the 10/60s sign-in rule — so the
+      admin's only levers were per-member quota and four account actions.
+
+      A `settings` table plus a typed registry (`services/settings.ts`) owning names, bounds, units and
+      defaults; admin-only `GET`/`PATCH`/`DELETE /api/settings`; an admin Settings screen. Key/value
+      rather than a column per setting, because what is tunable changes more often than a table shape
+      should. Every default is the value the constant already held, and the constants stay exported as
+      those defaults. Out-of-range **reads** fall back to the default rather than being clamped, and
+      out-of-range **writes** are refused rather than clamped — so the number shown is always the number
+      in force. Two knobs couldn't be read on demand and both were handled by inversion rather than by an
+      exception: the Drive retry ceiling is pushed in from the entrypoint (importing `db` into the module
+      that carries bearer tokens is what `ARCHITECTURE.md` §2 exists to prevent), and the sign-in limit is
+      a function in Better Auth's `customRules` — that the library awaits one there was checked against
+      the installed 1.6.25 source, not assumed.
+
+      *One thing deliberately not offered:* `replicaCount` has a floor of 2. Reaching 1 from a text field
+      would void §7's guarantee from an admin screen rather than from a code change, which is worse.
+
+- [x] **Nothing was recoverable from a mistake.** Three separate holes, all closed.
+
+      **Trash.** Delete was immediate and queued the Drive removal before the request answered. It now
+      stamps `deleted_at` + `trashed_root_id` across the subtree and touches nothing on Drive; purge is a
+      second, separate act, plus a scheduled `trash-purge` for anything past retention. Trashed bytes keep
+      counting against the allowance — decided with the user — because they really are still on the pooled
+      Drives, and releasing them would make a restore refusable for lack of room, which stops trash being a
+      reliable undo. The Trash screen says so with the figure.
+
+      **Replace.** A same-name upload had no answer, so "update this file" meant delete-then-upload — the
+      destructive act first. It now returns a distinct `NAME_TAKEN` and the tray offers **Replace**, which
+      puts the existing file in the trash. *Found while building it:* `reserveUpload` never checked sibling
+      names at all, so a same-name upload was not in fact refused — it silently created two files with one
+      name in one folder, which `ARCHITECTURE.md` §4 assumes cannot happen and which every later move,
+      rename or restore into that folder would then refuse against. The check belonged there from the start.
+
+      **Key rotation.** `MASTER_ENCRYPTION_KEY` had no rotation path and §9 said so without offering one.
+      Now a keyring: one active key, retired keys still readable, `chunks.key_id` naming which opens each
+      chunk (a label, never key material — §2 #6 untouched), and a resumable `key-rewrap` job. Nothing is
+      unreadable at any point during a rotation. The cheap optimisation — a wrapped per-chunk key stored
+      beside the data — is refused, because it would give up the property §6 claims.
+
+      **And the single point of failure is now stated.** §6 gains "The database is the other half of the
+      key": the IV and HKDF salt live in `chunks`, so losing Neon loses every file *even with the key
+      backed up*. The docs implied it everywhere and said it nowhere.
+
+- [x] **Nobody could tell whether maintenance was running.** §9's "nothing breaks if the pinger is never
+      set up" was true and was the problem: a pool that had silently stopped repairing itself and a healthy
+      one looked identical, because health comes from `chunk_locations` and silence has no row there.
+
+      `maintenance_runs` records every pass — opened *before* the work, so a task that hangs or is cut off
+      leaves an unclosed row, which the success-only design cannot see. Three outcomes, not two: `partial`
+      is a pass that finished and left work undone. `GET /api/maintenance` serves it; the Settings screen
+      lists it; the Overview raises it **above every other attention item**, because the rest of that
+      screen is computed from the data the maintenance is supposed to be correcting.
+
+      Also built the job §9 flagged for itself during the restore test — "Nothing in the system verifies
+      that a Drive file still exists". `integrity-scan` asks Google, and deletes a location row only on a
+      positive 404, leaving `rebuild-scan` to repair the gap it exposes. A missing *last* copy is reported
+      and left on the books: dropping that row would make the chunk unrecoverable **and** invisible.
+
+      Housekeeping went from three tasks to six (`trash-purge`, `integrity-scan`, `key-rewrap` are new),
+      queued cheapest-first so a sleeping instance loses the passes that cost least to redo.
+
+      **Verified:** both projects typecheck, lint and build clean; `drizzle-kit check` clean over six
+      migrations; frontend 179 tests passing across 10 files; backend's 58 pure-unit tests passing. Docs
+      reconciled in the same change — `ARCHITECTURE.md` §3, §4, §6, §8, §9 and a new §11; `DESIGN.md` §4.4,
+      new §4.6, §5, §6.3, §6.4; `Screens.md` gains Screens 17 and 18 and **overrules its own "no trash, no
+      undo" decision** in the Before-you-start table; `.env.example` gains the two keyring variables
+      (21 declared, still exactly one deliberate asymmetry).
+
+- [ ] **⚠️ Still blocked on the same Neon branch as the note above.** The new database-backed tests —
+      `settings.test.ts`, `maintenance.test.ts`, `integrity.test.ts`, and the seven trash cases added to
+      `nodes.test.ts` — are written and cannot be run here: `TEST_DATABASE_URL` is unset, and
+      `backend/src/db/index.ts` refuses rather than falling back to the household's real pool. They are
+      unverified until the user creates the branch (three steps, `ARCHITECTURE.md` §9 "Running the tests").
+      Everything not needing a database was run and passes.
+
+---
+
+## 13 — Eight gaps the user named — 2026-07-28
+
+Not from this plan's original queue. The user named eight things missing across the product; **three of
+them turned out to be already built** by task 12 (the trash with its retention setting, master-key
+rotation, and the last-run/outcome half of the housekeeping report), which is recorded here rather than
+quietly skipped, because "already done" is a result. The other five are new, plus the halves that were
+missing from the three.
+
+- [x] **The integrity scan now reads bytes back, not just filenames.** The existing `integrity-scan` asks
+      Google whether a copy exists; a copy that is *present and unopenable* — truncated upload, flipped
+      byte, a row whose nonce no longer matches its blob — reported as full redundancy everywhere, because
+      nothing had ever decrypted a stored chunk outside a member's own download. Each pass now downloads a
+      small sample and puts it through `openChunk` (the same function a download uses, so GCM's tag *and*
+      the plaintext checksum both apply). `chunks.verified_at` (migration `0007`) is its cursor, nulls
+      first; `settings.integrityDeepVerifyPerRun` bounds it (default 2, `0` switches it off) because it is
+      the one task that spends real bandwidth.
+
+      **The condition on it deleting anything is the part worth reviewing.** A copy that will not open is
+      removed *only if another copy of the same chunk opened correctly in the same pass* — that is what
+      makes it provable rather than a guess, since the good copy opened against this row's nonce, checksum
+      and key. With no good copy, either the blob or the row could be at fault, so nothing is touched and
+      the chunk is reported as damaged. Guessing would destroy the one of the two that might still be
+      recoverable by hand.
+
+- [x] **Metadata backup, with a restore procedure that is a command rather than a paragraph.**
+      `ARCHITECTURE.md` §6 already said losing Neon loses every file *even with the key backed up*, and the
+      entire strategy for it was a sentence telling a human to back the database up. Now: a sealed,
+      versioned dump (`services/metadataBackup.ts`, `lib/backupCrypto.ts`) of the eight tables a vault
+      cannot be rebuilt without, a `metadata-backup` housekeeping task, `GET /api/maintenance/backup` for
+      the admin, and `pnpm db:restore-metadata <file>` — which refuses a non-empty database rather than
+      merging into one, because a chunk map half from the backup and half from what is there cannot be
+      untangled afterwards.
+
+      **Two things need your eye.** (1) **This envelope carries its own IV**, which nothing else in the
+      system does — it has to, since the file exists to be readable when the database is gone. That is not
+      the shortcut you warned against: your point was about putting *each chunk's* IV in *its blob on
+      Drive*, which would give up §6's "a leaked Drive token is a non-event" for every file permanently;
+      this is one file, and the trade is stated where it is made. (2) **Pool copies are off by default**
+      (`metadataBackupCopies`, 0–10). Above zero, master key + one Drive is enough to reconstruct
+      everything, where today it is not — you chose download-by-default with pool copies opt-in, and
+      `DESIGN.md` §8 records that decision with its reasoning.
+
+      **What is deliberately not in a backup: credentials.** No `account` rows (password hashes), no
+      sessions. A restore brings back files and not logins — `pnpm db:seed` for the admin, invite links for
+      everyone else. A smaller thing to lose than the files, and it keeps this file from being a credential
+      archive.
+
+- [x] **Housekeeping health and manual runs.** The report existed (task 12); the ability to *act* on it did
+      not. `POST /api/maintenance/run` queues one task or all of them, Settings grows a "Run now" per row
+      and "Run everything now" on the card head, and the answer is honest about being a queue ("queued — it
+      will run within a minute") rather than reporting a result that has not happened. The
+      stale-maintenance attention banner on the Overview was already built and is unchanged.
+
+- [x] **Trash with retention — already built, and the `0 = off` half deliberately not added.** Your item
+      said "0 = off, preserving today's behaviour"; by the time it was asked, today's behaviour *is* the
+      trash (task 12, 2026-07-28). Offering zero would let an admin re-open the only mis-click protection
+      in the product from a text field — the same shape `replicaCount`'s floor refuses, for the same
+      reason. Asked and answered: the range stays 1–365 (`DESIGN.md` §8).
+
+- [x] **Master-key rotation — already built.** `chunks.key_id` (your `key_version`), old+new keys via
+      `MASTER_ENCRYPTION_KEY` + `MASTER_ENCRYPTION_KEYS_RETIRED`, and the resumable `key-rewrap` job, all
+      shipped with task 12 and documented in `ARCHITECTURE.md` §6 "Rotating the master key". Nothing was
+      touched here, which also means **no new encryption design needed your sign-off** (`AGENTS.md` §10) —
+      the one new sealing layer in this pass is the backup envelope above, and its trade is the question
+      you were asked before it was built.
+
+- [x] **Per-Drive reserve headroom.** `settings.driveReserveBytes`, absolute bytes rather than a percentage
+      because a percentage of a 15 GiB Drive and of a 2 TiB Drive mean wildly different things and what an
+      owner means is "leave me a couple of gigs". Read through one shared expression (`usableFreeBytes`) by
+      **both** the allocator and the account-removal preflight — they have to agree, or a removal is
+      approved against room the allocator then refuses to use and the evacuation stalls with the Drive
+      already marked `leaving`. Default 0, so no existing pool shrinks by being upgraded; the refusal it
+      can cause names it, because otherwise it is unexplainable from a Drive that visibly has gigabytes
+      left.
+
+- [x] **Invite links instead of spoken temporary passwords.** Single-use, HMAC-signed from
+      `BETTER_AUTH_SECRET` under its own purpose label (`lib/inviteToken.ts`), hashed nonce in
+      `users.invite_token_hash` (migration `0007`) so a database row alone cannot be turned into a working
+      link, 7-day expiry, revoked by issuing a new one. `GET`/`POST /api/invites/:token` need no session
+      because the person using them cannot have one; every failure is **one identical sentence**, so an
+      endpoint with no session cannot be used to find out who is in the household. Frontend:
+      `pages/AcceptInvite.tsx` at `/invite/:token`, and `InviteLinkReveal` replacing `TempPasswordReveal`.
+
+      **Two things worth your eye.** (1) **No password crosses the API in either direction any more.**
+      Creating a member still generates one, but nobody is ever shown it — it exists so the account has no
+      usable password until the link is accepted. (2) Setting a password with no session and no current
+      password needed the path Better Auth's own `/reset-password` takes (`context.password.hash` +
+      `internalAdapter.updatePassword`), **verified against the installed 1.6.25 source** rather than
+      assumed — including that the method is `deleteUserSessions(userId)` and not `deleteSessions`, which
+      takes tokens and would have silently done nothing.
+
+- [x] **Automated restore drill.** §9 step 9 as one button (`services/restoreDrill.ts`, its own pg-boss
+      queue, `POST /api/maintenance/restore-drill`): store a 64 KiB file of its own making → assert copies
+      on N different Drives → **destroy one at Google for real** → assert Google reports it gone → rebuild
+      → assert a *new* Drive file on a Drive that did not have it → read back and byte-compare → purge and
+      assert every copy is gone. Records itself in `maintenance_runs` under `restore-drill`, so the result
+      outlives the request and an interrupted drill leaves the same unclosed-row signal a scheduled task
+      would. Refused up front when one is running or the pool cannot pass it. It **reports** a failed step
+      rather than throwing — a pool with nowhere to rebuild a copy is the drill working, not the drill
+      breaking — and its own file is purged in a `finally` whatever happened.
+
+**Verified here:** both projects `typecheck`, `lint` and `build` clean; `drizzle-kit check` clean over
+eight migrations; frontend **179 tests passing across 10 files**; backend **76 pure-unit tests passing
+across 8 files** (up from 58 — the 18 new ones cover the backup envelope and the invite token, and both
+were run). Env parity re-checked in both directions: 22 read, 21 declared, `PORT` the one deliberate
+asymmetry — **this pass added no environment variables at all**, which is the settings surface doing its
+job.
+
+- [ ] **⚠️ Still blocked on the same Neon branch, now covering more.** The database-backed tests cannot run
+      here (`TEST_DATABASE_URL` unset, and `db/index.ts` refuses to fall back to the household's real
+      pool). That now includes the new `invites.test.ts`, `metadataBackup.test.ts`, `restoreDrill.test.ts`,
+      the six deep-verify cases added to `integrity.test.ts`, the four reserve-headroom cases added to
+      `storage.test.ts`, and the rewritten invite-handover cases in `members.test.ts`. **Migration `0007`
+      has also not been applied anywhere** — it is additive and nullable throughout, so `pnpm db:migrate`
+      is all it needs. Three steps to unblock, `ARCHITECTURE.md` §9 "Running the tests".
+
+- [ ] **⚠️ Worth doing once deployed, and only you can:** run the restore drill against the real pool (it
+      destroys a copy of its own test file at Google, so it is your call as the previous restore test was),
+      and download the recovery file to keep beside `MASTER_ENCRYPTION_KEY`.

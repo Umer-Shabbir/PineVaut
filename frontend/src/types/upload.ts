@@ -7,6 +7,15 @@ export type UploadStatus =
   | 'failed'
   | 'refused'
   /**
+   * A file of that name is already in the folder, and the member has a choice to make (DESIGN.md
+   * §4.6). Distinct from `refused`, which is an over-allowance the member can do nothing about from
+   * the tray, and from `failed`, which is something going wrong: this is a question.
+   *
+   * It exists because uploading a new version of a file used to mean deleting the old one first, and
+   * `Replace` makes that one act — with the previous version going to the trash rather than away.
+   */
+  | 'name-taken'
+  /**
    * Chosen while offline and held in this browser until there is a connection (the PWA phase,
    * `Architecture.md` §2 "queues uploads"; `lib/offlineUploadQueue.ts`).
    *
@@ -34,6 +43,12 @@ export interface UploadItem {
    * themselves.
    */
   quotaScope?: 'account' | 'space';
+  /**
+   * Set only when status is 'name-taken'. False means a *folder* is in the way, and there is nothing
+   * to offer but a different name — replacing a folder with a file would trash a whole subtree, which
+   * no upload dialog should do by accident (the server refuses it outright too).
+   */
+  existingIsFile?: boolean;
   /** ISO timestamp of the last status change — drives the activity panel's relative time (Screens.md Screen 8). */
   updatedAt?: string;
 }
