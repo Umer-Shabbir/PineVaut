@@ -4,12 +4,20 @@
 import { and, eq, isNull, lt, sql } from 'drizzle-orm';
 import { db } from '@/db';
 import { activityLog, jobs, nodes } from '@/db/schema';
-import { ConflictError, QuotaExceededError } from '@/lib/errors';
+import { ConflictError, NameTakenError, NotFoundError, QuotaExceededError } from '@/lib/errors';
 import { applyUploadExpiry, uploadStore } from '@/lib/uploadStore';
 import { QUEUE_UPLOAD, enqueue } from '@/jobs/queue';
-import { assertNoNameCollision, assertParentOwned, trashNode } from '@/services/nodes';
+import {
+  assertParentOwned,
+  pruneVersions,
+  scheduleChunkCleanup,
+  supersedeWithVersion,
+  trashNode,
+  uniqueName,
+} from '@/services/nodes';
 import { getSetting } from '@/services/settings';
 import { checkRoomFor } from '@/services/spaces';
+import { collectStoredLocations } from '@/services/storage';
 
 export interface UploadReservation {
   node: typeof nodes.$inferSelect;
@@ -19,10 +27,16 @@ export interface UploadReservation {
 /**
  * What to do when a file of that name is already there.
  *
- * `reject` is the default and is what a fresh upload should get: the member is told, and the tray
- * offers Replace (`NameTakenError` carries what it needs to). `replace` is that button being pressed.
+ * `reject` is the default and is what a fresh upload should get: the member is told, and the tray offers
+ * the other two as buttons (`NameTakenError` carries what it needs to). `replace` updates the file in
+ * place, keeping what was there as a version (DESIGN.md §4.7) — or trashing it, when versions are
+ * switched off. `keepBoth` is the answer when it isn't an update at all: the new file lands beside the
+ * old one under a disambiguated name, and nothing is superseded.
+ *
+ * Neither destructive option is ever the default, and neither is reachable by omitting a field: a client
+ * cannot replace something it never mentioned.
  */
-export type UploadConflictPolicy = 'reject' | 'replace';
+export type UploadConflictPolicy = 'reject' | 'replace' | 'keepBoth';
 
 /**
  * Claims room for a file before a single byte is accepted (Screens.md Screen 6, "turned away before
@@ -38,15 +52,22 @@ export type UploadConflictPolicy = 'reject' | 'replace';
  * folder then refuses against a name the member sees twice, and only one of the two is reachable by
  * name in the browser. The check belonged here from the start.
  *
- * Replacing trashes the existing file rather than deleting it (DESIGN.md §4.6), which is what makes
- * "update this file" a single action that is still undoable. It happens *before* the room check, on
- * purpose: the old copy keeps counting against the allowance until it is purged, so a member replacing
- * a 3 GB file inside a 5 GB allowance would otherwise be refused for needing 6 GB — and told to free
- * space that the very act they are performing is about to stop using.
+ * Replacing keeps the file that was there rather than destroying it (DESIGN.md §4.6, §4.7), which is
+ * what makes "update this file" a single action that is still undoable. Where it keeps it depends on
+ * `fileVersionsKept`: at 1 or more the previous contents become a **version** of the new file, attached
+ * to it and restorable from its own list; at 0 it goes to the **trash**, which is what §4.6 originally
+ * shipped and what a household that prefers one clock to two can keep.
  *
- * That means a replace can leave the member temporarily over their allowance, by the size of the file
- * they replaced, until they empty the trash or retention catches up. Deliberate: the alternative is
- * refusing an update that will obviously fit, and DESIGN.md §4.4 already permits over-allocation
+ * **A replace is measured against the allowance as the difference, not the whole file.** DESIGN.md §4.6
+ * says an update that will obviously fit must not be refused with instructions to free space that the
+ * very act being performed is about to stop using — and that was not previously true: the old copy keeps
+ * counting either way (trashed files and versions both do), so replacing a 3 GB file inside a 5 GB
+ * allowance was refused for needing 6 GB. Only the growth is charged now, so the documented behaviour
+ * and the code agree.
+ *
+ * That does mean a replace can leave the member temporarily over their allowance, by the size of what
+ * they replaced, until it is purged or falls off the end of the version list. Deliberate, and stated in
+ * §4.6: the alternative is refusing an obvious update, and §4.4 already permits over-allocation
  * elsewhere ("warn, don't block").
  */
 export async function reserveUpload(
@@ -60,42 +81,96 @@ export async function reserveUpload(
 ): Promise<UploadReservation> {
   await assertParentOwned(ownerUserId, spaceId, parentId);
 
-  if (onConflict === 'replace') {
-    await replaceExisting(ownerUserId, spaceId, parentId, name);
-  } else {
-    await assertNoNameCollision(ownerUserId, spaceId, parentId, name);
+  let existing = await findLiveSibling(ownerUserId, spaceId, parentId, name);
+
+  /**
+   * **A retry never has to fight the failure it is retrying.**
+   *
+   * A failed upload deliberately leaves its node behind in `error` so the member can find out and retry
+   * it from their tray (this file's `failUpload`, Screens.md Screen 6) — but that row also holds the
+   * *name*, so the retry collided with it and was refused, which made the one button the row exists to
+   * offer the one button that could not work. An `error` file holds nothing by construction (a failed
+   * job takes its Drive writes back before reporting, `src/jobs/uploadProcessor.ts`), so it is dropped
+   * outright rather than replaced or versioned: there is no content to keep and nothing to undo.
+   */
+  if (existing?.type === 'file' && existing.state === 'error') {
+    await discardFailedUpload(ownerUserId, existing.id);
+    existing = null;
   }
 
-  const room = await checkRoomFor(ownerUserId, spaceId, sizeBytes);
-  if (!room.ok) throw new QuotaExceededError(sizeBytes, room.remainingBytes, room.scope);
+  let finalName = name;
+  let superseded: typeof nodes.$inferSelect | null = null;
 
-  const [node] = await db
-    .insert(nodes)
-    .values({ ownerUserId, spaceId, parentId, name, type: 'file', sizeBytes, mimeType, state: 'pending' })
-    .returning();
+  if (existing) {
+    if (onConflict === 'reject') {
+      throw new NameTakenError(name, existing.id, existing.type === 'file');
+    }
+    if (existing.type === 'folder') {
+      // Neither answer makes sense against a folder. Replacing it would trash a whole subtree to make
+      // room for one file (DESIGN.md §4.6 refuses exactly this), and keeping both would put a file and a
+      // folder of one name in one place, which sibling-name uniqueness forbids.
+      throw new ConflictError(`"${existing.name}" is a folder. Rename the file you are uploading.`);
+    }
+    if (onConflict === 'keepBoth') {
+      finalName = await uniqueName(ownerUserId, spaceId, parentId, name);
+    } else {
+      superseded = existing;
+    }
+  }
 
-  const [job] = await db
-    .insert(jobs)
-    .values({ type: 'upload', nodeId: node.id, status: 'queued', progress: 0 })
-    .returning();
+  const versionsKept = superseded ? await getSetting('fileVersionsKept') : 0;
+  if (superseded && versionsKept === 0) {
+    // §4.6's original behaviour, unchanged: the previous file goes to the trash and frees its name
+    // before anything new is written.
+    await trashNode(ownerUserId, superseded.id);
+    superseded = null;
+  }
+
+  const chargeableBytes = superseded ? Math.max(sizeBytes - (superseded.sizeBytes ?? 0), 0) : sizeBytes;
+  const room = await checkRoomFor(ownerUserId, spaceId, chargeableBytes);
+  if (!room.ok) throw new QuotaExceededError(chargeableBytes, room.remainingBytes, room.scope);
+
+  // One transaction, because for the instant between the insert and the supersede two live siblings
+  // share one name — a state ARCHITECTURE.md §4 records everything downstream as assuming impossible.
+  const { node, job } = await db.transaction(async (tx) => {
+    const [inserted] = await tx
+      .insert(nodes)
+      .values({
+        ownerUserId,
+        spaceId,
+        parentId,
+        name: finalName,
+        type: 'file',
+        sizeBytes,
+        mimeType,
+        state: 'pending',
+      })
+      .returning();
+
+    if (superseded) await supersedeWithVersion(tx, ownerUserId, superseded.id, inserted.id);
+
+    const [openedJob] = await tx
+      .insert(jobs)
+      .values({ type: 'upload', nodeId: inserted.id, status: 'queued', progress: 0 })
+      .returning();
+
+    return { node: inserted, job: openedJob };
+  });
+
+  // Outside the transaction on purpose: dropping a version past the retention count queues Drive
+  // cleanup, and a queue call belongs nowhere inside a database transaction (golden rule §2 #7).
+  if (superseded) await pruneVersions(ownerUserId, node.id);
 
   return { node, job };
 }
 
-/**
- * Clears the way for a replacing upload by putting whatever is in its place into the trash.
- *
- * Refuses to replace a **folder** with a file. That is not an update by any reading — it would trash a
- * whole subtree to make room for one file, and no upload dialog should be able to do that by accident.
- * Nothing to replace is fine and does nothing: a Replace that races another member's... own delete
- * should still upload rather than failing on the absence of the thing it was going to remove.
- */
-async function replaceExisting(
+/** The live sibling of that name, if there is one. Case-insensitive, as sibling naming has always been. */
+async function findLiveSibling(
   ownerUserId: string,
   spaceId: string,
   parentId: string | null,
   name: string,
-): Promise<void> {
+): Promise<typeof nodes.$inferSelect | null> {
   const [existing] = await db
     .select()
     .from(nodes)
@@ -105,16 +180,39 @@ async function replaceExisting(
         eq(nodes.spaceId, spaceId),
         parentId === null ? isNull(nodes.parentId) : eq(nodes.parentId, parentId),
         isNull(nodes.deletedAt),
+        isNull(nodes.versionOfId),
         sql`lower(${nodes.name}) = lower(${name})`,
       ),
     )
     .limit(1);
+  return existing ?? null;
+}
 
-  if (!existing) return;
-  if (existing.type === 'folder') {
-    throw new ConflictError(`"${existing.name}" is a folder. Rename the file you are uploading.`);
+/**
+ * Removes a node left behind by a failed upload, along with anything it somehow managed to store.
+ *
+ * Not a trash move: an `error` node is not something the member had, it is a record that something they
+ * tried did not happen, and putting it in the trash would ask them to delete it a second time. The
+ * stored-location sweep is belt-and-braces — a failed job rolls its own Drive writes back before it
+ * reports (`src/jobs/uploadProcessor.ts`), and a swept reservation never had any — but collecting them
+ * costs one indexed query and the alternative is orphaned ciphertext nothing will ever look for.
+ *
+ * Exported because the upload tray offers it as "remove" beside "retry" (Screens.md Screen 6).
+ */
+export async function discardFailedUpload(ownerUserId: string, nodeId: string): Promise<void> {
+  const [node] = await db
+    .select()
+    .from(nodes)
+    .where(and(eq(nodes.id, nodeId), eq(nodes.ownerUserId, ownerUserId)))
+    .limit(1);
+  if (!node) throw new NotFoundError();
+  if (node.type !== 'file' || node.state !== 'error') {
+    throw new ConflictError('That upload did not fail, so it has to be deleted the ordinary way.');
   }
-  await trashNode(ownerUserId, existing.id);
+
+  const locations = await collectStoredLocations([nodeId]);
+  await db.delete(nodes).where(and(eq(nodes.id, nodeId), eq(nodes.ownerUserId, ownerUserId)));
+  await scheduleChunkCleanup(locations);
 }
 
 /** Hands the received bytes to the job runner. Called once tus reports the transfer complete. */

@@ -23,6 +23,7 @@ const RIN: CurrentUser = {
   quotaBytes: 5 * 1024 ** 3,
   usedBytes: 1024,
   mustChangePassword: false,
+  previewMaxBytes: 25 * 1024 * 1024,
 };
 
 const ADA: CurrentUser = { ...RIN, id: 'user-ada', displayName: 'Ada', role: 'admin' };

@@ -19,6 +19,60 @@ export interface FileNode {
   state: NodeState;
   modifiedAt: string;
   mimeType?: string;
+  /** When the member starred it, or null (DESIGN.md §4.8). A date rather than a flag so Starred can sort. */
+  starredAt: string | null;
+  /**
+   * Earlier versions of this file (DESIGN.md §4.7). Carried on the listing so a row offers "Version
+   * history" only when there is history — a menu item that opens an empty dialog is how a feature stops
+   * being trusted. Always 0 for a folder.
+   */
+  versionCount: number;
+}
+
+/** A search hit: the node plus the folder path it sits in, which is what makes a global result readable. */
+export interface SearchHit extends FileNode {
+  /** `Photos/Corfu 2024`, or `''` at the root of its space. */
+  path: string;
+}
+
+export interface SearchResults {
+  results: SearchHit[];
+  /** Matches in total, so the UI can say "showing 50 of 214" rather than implying it found 50. */
+  total: number;
+}
+
+/** The three read-only lenses over the same tree (DESIGN.md §4.8). */
+export type LensKind = 'recent' | 'starred' | 'large';
+
+/**
+ * Everything the search panel can ask for. All optional: an empty filter set is a valid query — it is
+ * what a lens on its own is.
+ */
+export interface SearchFilters {
+  spaceId?: string;
+  lens?: LensKind;
+  name?: string;
+  type?: NodeType;
+  minBytes?: number;
+  maxBytes?: number;
+  /** ISO dates. Inclusive at both ends, on the node's modified date. */
+  modifiedAfter?: string;
+  modifiedBefore?: string;
+  sort?: 'name' | 'modified' | 'size' | 'starred';
+  direction?: SortDirection;
+  limit?: number;
+  offset?: number;
+}
+
+/** One superseded copy of a file (DESIGN.md §4.7). */
+export interface FileVersion {
+  id: string;
+  sizeBytes: number | null;
+  mimeType?: string;
+  /** When this content was uploaded — what the member recognises it by. */
+  createdAt: string;
+  /** When it stopped being the current contents. */
+  supersededAt: string;
 }
 
 /**

@@ -1,0 +1,92 @@
+/* Search and the lenses (DESIGN.md §4.8). A stack of Cards, per §6.7 — nothing here hand-rolls a panel. */
+.pv-search__filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: var(--space-3) var(--space-4);
+}
+
+.pv-search__count {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.pv-search__loading {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.pv-search__results {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Rows rather than the file table: a result carries a path as well as a name, and the table's columns have
+   nowhere to put one. The row idiom is the same as the trash list's for the same reason. */
+.pv-search__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.pv-search__row:last-child {
+  border-bottom: none;
+}
+
+.pv-search__text {
+  flex: 1;
+  min-width: 0;
+}
+
+.pv-search__name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  font-size: var(--text-base);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+/* The star is a second signal beside the Starred lens itself, so a hit in a mixed result set says why it
+   might be there. Colour is never the only signal (§6.6) — it carries its own aria-label. */
+.pv-search__star {
+  color: var(--warning);
+  font-size: var(--text-sm);
+  line-height: 1;
+}
+
+.pv-search__meta {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.pv-search__path {
+  color: var(--text-secondary);
+}
+
+.pv-search__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-shrink: 0;
+}
+
+@media (max-width: 640px) {
+  .pv-search__row {
+    flex-wrap: wrap;
+  }
+
+  .pv-search__actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}

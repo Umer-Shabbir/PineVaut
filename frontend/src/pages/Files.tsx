@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router';
 import { AppShell } from '@/components/AppShell';
 import { FileBrowserToolbar } from '@/components/FileBrowserToolbar';
 import { FileTable, FileTableSkeleton } from '@/components/FileTable';
@@ -11,7 +12,9 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { RenameDialog } from '@/components/RenameDialog';
 import { NewFolderDialog } from '@/components/NewFolderDialog';
 import { MoveDialog } from '@/components/MoveDialog';
+import { PreviewOverlay } from '@/components/PreviewOverlay';
 import { SpaceDialog } from '@/components/SpaceDialog';
+import { VersionsDialog } from '@/components/VersionsDialog';
 import { ToastStack } from '@/components/Toast';
 import { ActivityPanel } from '@/components/ActivityPanel';
 import { useToasts } from '@/lib/useToasts';
@@ -25,6 +28,7 @@ import {
   queuedFor,
 } from '@/lib/offlineUploadQueue';
 import { errorMessage } from '@/lib/errorMessage';
+import { readDroppedContents } from '@/lib/dropEntries';
 import { defaultDirectionFor, sortNodes } from '@/lib/sortNodes';
 import { formatBytes } from '@/lib/format';
 import * as nodesApi from '@/api/nodes';
@@ -108,10 +112,19 @@ function AlertEmptyIcon() {
 
 export default function Files() {
   const { user } = useAuthOutletContext();
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
 
   const [spaces, setSpaces] = useState<Space[]>([]);
   const [activeSpaceId, setActiveSpaceId] = useState<string | null>(null);
-  const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
+  /**
+   * Seeded from the URL so a search hit's "Show" lands on the right folder (`pages/Search.tsx`).
+   *
+   * Read once, as the initial value, rather than followed: after the first render this page owns where it
+   * is, and re-reading the query would drag the member back to the folder they arrived at every time they
+   * navigated away from it.
+   */
+  const [currentFolderId, setCurrentFolderId] = useState<string | null>(() => searchParams.get('folderId'));
   const [children, setChildren] = useState<FileNode[]>([]);
   const [breadcrumbItems, setBreadcrumbItems] = useState<BreadcrumbItem[]>([]);
   const [sortField, setSortField] = useState<SortField>('name');
@@ -136,6 +149,9 @@ export default function Files() {
   const [spaceBeingEdited, setSpaceBeingEdited] = useState<Space | null>(null);
   const [spaceDeleteTarget, setSpaceDeleteTarget] = useState<Space | null>(null);
 
+  const [previewNodeId, setPreviewNodeId] = useState<string | null>(null);
+  const [versionsTarget, setVersionsTarget] = useState<FileNode | null>(null);
+
   const [uploads, setUploads] = useState<UploadItem[]>([]);
   const [trayCollapsed, setTrayCollapsed] = useState(false);
   const [isDraggingOverWindow, setIsDraggingOverWindow] = useState(false);
@@ -147,7 +163,23 @@ export default function Files() {
   const filesByUploadIdRef = useRef<Map<string, File>>(new Map());
   const handlesByUploadIdRef = useRef<Map<string, UploadHandle>>(new Map());
   const jobIdByUploadIdRef = useRef<Map<string, string>>(new Map());
+  /**
+   * The node the server reserved for each upload, so a row that failed can take its `error` row with it when
+   * the member removes it (`nodesApi.discardFailedUpload`).
+   *
+   * Without this, "Remove" cleared the tray row and left the failed node in the folder — where it is visible
+   * as "Didn't finish" and, more to the point, still holding the *name*. The member would then have to find
+   * and delete it before the same file could be uploaded again, which is the opposite of what a Remove beside
+   * a Retry is offering.
+   */
+  const nodeIdByUploadIdRef = useRef<Map<string, string>>(new Map());
   const hiddenInputRef = useRef<HTMLInputElement>(null);
+  /**
+   * A second hidden input carrying `webkitdirectory`, because that attribute cannot be toggled usefully on
+   * one: a browser decides which picker to show when the input is clicked, and flipping the attribute
+   * beforehand is unreliable across browsers. Two inputs, one intent each.
+   */
+  const hiddenFolderInputRef = useRef<HTMLInputElement>(null);
   /** The space a given upload was started in, so a mid-upload space switch doesn't misfile it. */
   const spaceByUploadIdRef = useRef<Map<string, string>>(new Map());
   /** And the folder, for the same reason — a queued upload may be sent long after the view moved on. */
@@ -181,7 +213,11 @@ export default function Files() {
       try {
         const list = await refreshSpaces();
         if (cancelled) return;
-        setActiveSpaceId((current) => current ?? list[0]?.id ?? null);
+        // A `spaceId` in the URL wins, but only if it is really one of theirs — a stale or hand-edited link
+        // should land on their first space rather than on an empty listing for a space that isn't there.
+        const requested = searchParams.get('spaceId');
+        const valid = requested && list.some((s) => s.id === requested) ? requested : null;
+        setActiveSpaceId((current) => current ?? valid ?? list[0]?.id ?? null);
       } catch {
         if (!cancelled) setLoadState('error');
       }
@@ -190,7 +226,7 @@ export default function Files() {
     return () => {
       cancelled = true;
     };
-  }, [refreshSpaces]);
+  }, [refreshSpaces, searchParams]);
 
   // Loads the current folder's children + breadcrumb from the real API (/api/nodes) whenever the
   // space or folder changes, or a mutation asks for a refresh via reloadToken.
@@ -298,8 +334,9 @@ export default function Files() {
               ),
             );
           },
-          onAccepted: ({ jobId }) => {
+          onAccepted: ({ nodeId, jobId }) => {
             jobIdByUploadIdRef.current.set(uploadId, jobId);
+            nodeIdByUploadIdRef.current.set(uploadId, nodeId);
             // Bytes are in; the server takes over from here. The phase changes, the bar goes
             // indeterminate, and the folder gains a `pending` row.
             patchUpload(uploadId, { status: 'working', progress: 100 });
@@ -388,6 +425,75 @@ export default function Files() {
   );
 
   /**
+   * A dropped or picked **folder** (DESIGN.md §4.7).
+   *
+   * A browser hands a directory over as a flat list of files, each carrying its own relative path in
+   * `webkitRelativePath` — `Holiday/2024/IMG_0431.jpg`. So the tree has to be created before any bytes can
+   * be reserved, and it is created once per distinct folder rather than once per file: `ensureFolderPath`
+   * resolves a whole path in one request and is idempotent, so two hundred photos in six folders cost six
+   * calls instead of twelve hundred (ARCHITECTURE.md §10 — this is a free-tier database).
+   *
+   * Failures are per-folder rather than fatal. If one path can't be made (a file already holds one of the
+   * names), the files under it are reported and the rest of the drop still goes up — a folder upload that
+   * abandoned everything because of one collision would be the worst of both behaviours.
+   */
+  const handleFolderSelected = useCallback(
+    async (files: File[]) => {
+      if (!activeSpaceId) return;
+      setTrayCollapsed(false);
+
+      /** Relative directory → the files directly inside it. `''` is the folder being dropped into. */
+      const byDirectory = new Map<string, File[]>();
+      for (const file of files) {
+        const relative = (file as File & { webkitRelativePath?: string }).webkitRelativePath ?? '';
+        const segments = relative.split('/').filter(Boolean);
+        // The last segment is the file itself; everything before it is the directory to create.
+        const directory = segments.slice(0, -1).join('/');
+        const existing = byDirectory.get(directory);
+        if (existing) existing.push(file);
+        else byDirectory.set(directory, [file]);
+      }
+
+      for (const [directory, directoryFiles] of byDirectory) {
+        let parentId = currentFolderId;
+        if (directory) {
+          try {
+            const leaf = await nodesApi.ensureFolderPath(activeSpaceId, currentFolderId, directory.split('/'));
+            parentId = leaf.id;
+          } catch (err) {
+            showToast(`Couldn't make the folder "${directory}": ${errorMessage(err)}`, 'danger');
+            continue;
+          }
+        }
+
+        for (const file of directoryFiles) {
+          const id = crypto.randomUUID();
+          filesByUploadIdRef.current.set(id, file);
+          spaceByUploadIdRef.current.set(id, activeSpaceId);
+          parentByUploadIdRef.current.set(id, parentId);
+          setUploads((prev) => [
+            ...prev,
+            {
+              id,
+              // The path, not just the name: in a tray of forty photos called `IMG_0431.jpg`, the folder is
+              // the only thing that tells them apart.
+              name: (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name,
+              sizeBytes: file.size,
+              status: 'uploading',
+              progress: 0,
+              updatedAt: new Date().toISOString(),
+            },
+          ]);
+          void startTransfer(id, file, activeSpaceId, parentId).catch(() => {});
+        }
+      }
+
+      setReloadToken((t) => t + 1);
+    },
+    [activeSpaceId, currentFolderId, showToast, startTransfer],
+  );
+
+  /**
    * Sends whatever this member has queued while offline, and reports what became of it.
    *
    * Runs on mount as well as on every reconnect: a queue outlives the tab it was filled in, so entries
@@ -470,8 +576,19 @@ export default function Files() {
       event.preventDefault();
       counter = 0;
       setIsDraggingOverWindow(false);
-      const files = Array.from(event.dataTransfer?.files ?? []);
-      if (files.length > 0) handleFilesSelected(files);
+      const transfer = event.dataTransfer;
+      if (!transfer) return;
+      // Read before anything awaits — the item list is invalidated once this handler yields
+      // (`lib/dropEntries.ts`). A dropped folder goes down the folder path, which creates the tree first.
+      void readDroppedContents(transfer)
+        .then(({ files, hasDirectories }) => {
+          if (files.length === 0) return;
+          if (hasDirectories) void handleFolderSelected(files);
+          else handleFilesSelected(files);
+        })
+        .catch(() => {
+          showToast("That drop couldn't be read. Try the Upload button instead.", 'danger');
+        });
     }
     window.addEventListener('dragenter', onDragEnter);
     window.addEventListener('dragover', onDragOver);
@@ -483,7 +600,7 @@ export default function Files() {
       window.removeEventListener('dragleave', onDragLeave);
       window.removeEventListener('drop', onDrop);
     };
-  }, [handleFilesSelected]);
+  }, [handleFilesSelected, handleFolderSelected, showToast]);
 
   function handlePauseUpload(id: string) {
     handlesByUploadIdRef.current.get(id)?.pause();
@@ -499,9 +616,32 @@ export default function Files() {
     // Terminating tells the server to release the allowance it reserved, so a cancelled upload
     // doesn't keep charging the member for bytes that never arrived.
     void handlesByUploadIdRef.current.get(id)?.cancel().catch(() => {});
+
+    /**
+     * A row the *server* failed leaves an `error` node behind on purpose, so the member can find out
+     * (`ARCHITECTURE.md` §3). Removing the row from the tray therefore has to take that node with it, or
+     * "Remove" would clear the reminder and leave the thing it was reminding them about — still visible in
+     * the folder, and still holding the name.
+     *
+     * Only for a row that actually failed: a cancel mid-transfer is handled by the tus `DELETE` above, which
+     * releases the reservation, and there is no `error` node to discard.
+     */
+    const failedNodeId = uploads.find((u) => u.id === id)?.status === 'failed'
+      ? nodeIdByUploadIdRef.current.get(id)
+      : undefined;
+    if (failedNodeId) {
+      void nodesApi
+        .discardFailedUpload(failedNodeId)
+        .then(() => setReloadToken((t) => t + 1))
+        // Best-effort: the row is going either way, and the node is visible in the folder where it can be
+        // deleted the ordinary way. Worth no interruption.
+        .catch(() => {});
+    }
+
     handlesByUploadIdRef.current.delete(id);
     filesByUploadIdRef.current.delete(id);
     jobIdByUploadIdRef.current.delete(id);
+    nodeIdByUploadIdRef.current.delete(id);
     spaceByUploadIdRef.current.delete(id);
     parentByUploadIdRef.current.delete(id);
     // Also drop it from the offline queue, or cancelling a file that was waiting for a connection would
@@ -530,6 +670,34 @@ export default function Files() {
   }
 
   /**
+   * The batch controls (DESIGN.md §4.7).
+   *
+   * Each is the per-row action applied across the tray, and each is deliberately built out of that action
+   * rather than a second mechanism — a "pause all" that paused differently from Pause would eventually
+   * diverge from it. Snapshotted with a filter first, because the handlers mutate `uploads`.
+   */
+  function handlePauseAll() {
+    uploads.filter((u) => u.status === 'uploading').forEach((u) => handlePauseUpload(u.id));
+  }
+
+  function handleResumeAll() {
+    uploads.filter((u) => u.status === 'paused').forEach((u) => handleResumeUpload(u.id));
+  }
+
+  function handleCancelAll() {
+    uploads
+      .filter(
+        (u) =>
+          u.status === 'uploading' || u.status === 'paused' || u.status === 'waiting' || u.status === 'queued',
+      )
+      .forEach((u) => handleCancelUpload(u.id));
+  }
+
+  function handleRetryAllFailed() {
+    uploads.filter((u) => u.status === 'failed').forEach((u) => handleRetryUpload(u.id));
+  }
+
+  /**
    * The member chose Replace on a name clash. Same file, same folder, one flag different — the server
    * puts what is there into the trash and takes this one in its place (DESIGN.md §4.6).
    *
@@ -540,8 +708,20 @@ export default function Files() {
     resend(id, 'replace');
   }
 
+  /**
+   * The other answer to a name clash: this is a different file that happens to share a name, so it lands
+   * beside the existing one with a number appended (DESIGN.md §4.7). Nothing is superseded.
+   */
+  function handleKeepBothUpload(id: string) {
+    resend(id, 'keepBoth');
+  }
+
   function triggerFilePicker() {
     hiddenInputRef.current?.click();
+  }
+
+  function triggerFolderPicker() {
+    hiddenFolderInputRef.current?.click();
   }
 
   const visibleRows = useMemo(() => {
@@ -856,7 +1036,17 @@ export default function Files() {
     });
   }
 
+  /**
+   * Download, for a file or a folder.
+   *
+   * A folder becomes one streaming zip (DESIGN.md §4.8) — the same act from the member's side, which is why
+   * it is the same button and the same handler rather than a separate "Export" concept.
+   */
   function handleDownload(node: FileNode) {
+    if (node.type === 'folder') {
+      downloadApi.downloadFolder(node.id);
+      return;
+    }
     const unavailable = downloadApi.downloadUnavailableReason(node);
     if (unavailable) {
       showToast(unavailable, 'danger');
@@ -865,13 +1055,78 @@ export default function Files() {
     downloadApi.downloadNode(node.id);
   }
 
+  /** Whether clicking this file's name should open a preview rather than download it (DESIGN.md §4.8). */
+  const canPreview = useCallback(
+    (node: FileNode) => downloadApi.previewKindFor(node, user.previewMaxBytes) !== null,
+    [user.previewMaxBytes],
+  );
+
+  /**
+   * Copying a node (DESIGN.md §4.8).
+   *
+   * The reply is `202` and the toast says so: the rows exist by the time it returns but the bytes are still
+   * being written, because a copy is a real re-upload through the queue. Saying "copied" would be a lie
+   * that a member acts on by closing the tab.
+   */
+  async function handleCopy(node: FileNode) {
+    try {
+      const outcome = await nodesApi.copyNode(node.id);
+      setReloadToken((t) => t + 1);
+      await refreshSpaces().catch(() => []);
+      const skipped =
+        outcome.skipped > 0
+          ? ` ${outcome.skipped} file${outcome.skipped === 1 ? '' : 's'} that never finished uploading were left out.`
+          : '';
+      showToast(
+        outcome.files === 0
+          ? `Copied "${node.name}" — it was empty.`
+          : `Copying "${node.name}" — ${outcome.files} file${outcome.files === 1 ? '' : 's'} on the way.${skipped}`,
+      );
+    } catch (err) {
+      showToast(errorMessage(err), 'danger');
+    }
+  }
+
+  /**
+   * Starring, applied optimistically.
+   *
+   * The one place in this page where that is right: it is a single boolean the member is toggling on their
+   * own row, the round trip is the only thing between the click and the star lighting up, and a failure puts
+   * it straight back with the reason. Everything else here reloads, because everything else changes the tree.
+   */
+  async function handleToggleStar(node: FileNode) {
+    const starred = node.starredAt === null;
+    setChildren((prev) =>
+      prev.map((n) => (n.id === node.id ? { ...n, starredAt: starred ? new Date().toISOString() : null } : n)),
+    );
+    try {
+      await nodesApi.setStarred(node.id, starred);
+    } catch (err) {
+      setChildren((prev) => prev.map((n) => (n.id === node.id ? { ...n, starredAt: node.starredAt } : n)));
+      showToast(errorMessage(err), 'danger');
+    }
+  }
+
+  /** Previewable rows in the order they are shown, so the overlay's arrows step through the folder. */
+  const previewableRows = useMemo(() => visibleRows.filter(canPreview), [visibleRows, canPreview]);
+  const previewIndex = previewableRows.findIndex((n) => n.id === previewNodeId);
+  const previewNode = previewIndex >= 0 ? previewableRows[previewIndex] : null;
+
+  /**
+   * *These sentences said "permanently" and "there's no trash to recover from" until 2026-07-28, and both
+   * had been untrue since the Trash shipped* (DESIGN.md §4.6, ARCHITECTURE.md §3 "Delete"). Delete has moved
+   * to the trash for a while now, restorable until its retention window closes — so the dialog was warning
+   * about a consequence the product no longer has, which is the kind of copy that teaches a member to
+   * distrust every other warning in the app. Corrected here rather than left to disagree with the docs
+   * (AGENTS.md §2 #1).
+   */
   const deleteCopy = (() => {
     if (!deleteTarget) return null;
     if (deleteTarget.kind === 'bulk') {
       return {
         title: `Delete ${deleteTarget.ids.length} items?`,
-        description: "This deletes them permanently. There's no trash to recover from.",
-        confirmLabel: 'Delete permanently',
+        description: 'They move to your trash, where you can restore them. They keep using your allowance until the trash is emptied.',
+        confirmLabel: 'Move to trash',
       };
     }
     const node = deleteTarget.node;
@@ -881,17 +1136,17 @@ export default function Files() {
         title: `Delete "${node.name}"?`,
         description:
           count === null
-            ? "This can't be undone."
+            ? 'It moves to your trash, where you can restore it.'
             : count > 0
-              ? `This folder and ${count} item${count === 1 ? '' : 's'} inside it will be removed permanently. This can't be undone.`
-              : "This folder is empty. Deleting it can't be undone.",
-        confirmLabel: 'Delete permanently',
+              ? `This folder and ${count} item${count === 1 ? '' : 's'} inside it move to your trash together, and come back together if you restore them.`
+              : 'This folder is empty. It moves to your trash, where you can restore it.',
+        confirmLabel: 'Move to trash',
       };
     }
     return {
       title: `Delete "${node.name}"?`,
-      description: "This can't be undone — there's no trash to recover it from.",
-      confirmLabel: 'Delete permanently',
+      description: 'It moves to your trash, where you can restore it. It keeps using your allowance until the trash is emptied.',
+      confirmLabel: 'Move to trash',
     };
   })();
 
@@ -952,6 +1207,22 @@ export default function Files() {
         }}
       />
 
+      {/* The folder picker (DESIGN.md §4.7). `webkitdirectory` is the attribute every engine ships; React
+          needs it spelled in the DOM's own casing, which is why it is not camelCased like the rest. */}
+      <input
+        ref={hiddenFolderInputRef}
+        type="file"
+        multiple
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any -- webkitdirectory has no typed prop
+        {...({ webkitdirectory: '', directory: '' } as any)}
+        className="pv-visually-hidden"
+        onChange={(e) => {
+          const files = Array.from(e.target.files ?? []);
+          if (files.length > 0) void handleFolderSelected(files);
+          e.target.value = '';
+        }}
+      />
+
       {/* The breadcrumb says where you are inside the space; this says which space, and what it has
           left. It is also the page's only `h1` — the file browser had none at all before the
           2026-07-28 pass, which is a real gap for anyone navigating by heading. */}
@@ -970,6 +1241,8 @@ export default function Files() {
         filterValue={filterValue}
         onFilterChange={setFilterValue}
         onNewFolder={() => setNewFolderOpen(true)}
+        onUploadFolder={triggerFolderPicker}
+        onSearchEverywhere={() => navigate('/search')}
         sortField={sortField}
         sortDirection={sortDirection}
         onMobileSortChange={(field, direction) => {
@@ -1029,6 +1302,11 @@ export default function Files() {
           onMove={openMove}
           onDelete={openDeleteSingle}
           onOpenMobileActions={setMobileActionNode}
+          onPreview={(node) => setPreviewNodeId(node.id)}
+          canPreview={canPreview}
+          onCopy={(node) => void handleCopy(node)}
+          onToggleStar={(node) => void handleToggleStar(node)}
+          onShowVersions={setVersionsTarget}
         />
       )}
 
@@ -1050,22 +1328,69 @@ export default function Files() {
         onCancel={handleCancelUpload}
         onRetry={handleRetryUpload}
         onReplace={handleReplaceUpload}
+        onKeepBoth={handleKeepBothUpload}
+        onPauseAll={handlePauseAll}
+        onResumeAll={handleResumeAll}
+        onCancelAll={handleCancelAll}
+        onRetryAllFailed={handleRetryAllFailed}
       />
 
       <BottomSheet open={!!mobileActionNode} onClose={() => setMobileActionNode(null)} title={mobileActionNode?.name}>
         <div className="pv-mobile-actions">
-          {mobileActionNode?.type === 'file' && (
+          {mobileActionNode?.type === 'file' && canPreview(mobileActionNode) && (
             <button
               type="button"
               className="pv-mobile-actions__item"
               onClick={() => {
-                if (mobileActionNode) handleDownload(mobileActionNode);
+                if (mobileActionNode) setPreviewNodeId(mobileActionNode.id);
                 setMobileActionNode(null);
               }}
             >
-              Download
+              Preview
             </button>
           )}
+          <button
+            type="button"
+            className="pv-mobile-actions__item"
+            onClick={() => {
+              if (mobileActionNode) handleDownload(mobileActionNode);
+              setMobileActionNode(null);
+            }}
+          >
+            {mobileActionNode?.type === 'folder' ? 'Download as zip' : 'Download'}
+          </button>
+          <button
+            type="button"
+            className="pv-mobile-actions__item"
+            onClick={() => {
+              if (mobileActionNode) void handleToggleStar(mobileActionNode);
+              setMobileActionNode(null);
+            }}
+          >
+            {mobileActionNode?.starredAt ? 'Remove star' : 'Star'}
+          </button>
+          {mobileActionNode?.type === 'file' && mobileActionNode.versionCount > 0 && (
+            <button
+              type="button"
+              className="pv-mobile-actions__item"
+              onClick={() => {
+                setVersionsTarget(mobileActionNode);
+                setMobileActionNode(null);
+              }}
+            >
+              Earlier versions
+            </button>
+          )}
+          <button
+            type="button"
+            className="pv-mobile-actions__item"
+            onClick={() => {
+              if (mobileActionNode) void handleCopy(mobileActionNode);
+              setMobileActionNode(null);
+            }}
+          >
+            Copy
+          </button>
           <button
             type="button"
             className="pv-mobile-actions__item"
@@ -1103,7 +1428,7 @@ export default function Files() {
         open={!!deleteTarget}
         title={deleteCopy?.title ?? ''}
         description={deleteCopy?.description ?? ''}
-        confirmLabel={deleteCopy?.confirmLabel ?? 'Delete permanently'}
+        confirmLabel={deleteCopy?.confirmLabel ?? 'Move to trash'}
         loading={dialogSubmitting}
         error={dialogError}
         onConfirm={handleConfirmDelete}
@@ -1171,6 +1496,31 @@ export default function Files() {
           setDialogError(null);
         }}
       />
+
+      <VersionsDialog
+        open={versionsTarget !== null}
+        node={versionsTarget}
+        onClose={() => setVersionsTarget(null)}
+        onRestored={() => {
+          setReloadToken((t) => t + 1);
+          showToast('That version is now the current file.');
+        }}
+      />
+
+      {previewNode && (
+        <PreviewOverlay
+          node={previewNode}
+          previewMaxBytes={user.previewMaxBytes}
+          onClose={() => setPreviewNodeId(null)}
+          onDownload={handleDownload}
+          onStep={(delta) => {
+            const next = previewableRows[previewIndex + delta];
+            if (next) setPreviewNodeId(next.id);
+          }}
+          hasPrevious={previewIndex > 0}
+          hasNext={previewIndex >= 0 && previewIndex < previewableRows.length - 1}
+        />
+      )}
 
       <ActivityPanel
         open={activityPanelOpen}

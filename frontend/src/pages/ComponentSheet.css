@@ -323,6 +323,19 @@
   justify-content: center;
 }
 
+/* The upload tray is `position: fixed` in the app; on the sheet it has to sit in the flow like every other
+   specimen, so the frame gives it somewhere to be. */
+.pv-sheet__tray-frame {
+  position: relative;
+  min-height: 320px;
+}
+
+.pv-sheet__tray-frame .pv-tray {
+  position: static;
+  width: 100%;
+  max-width: 420px;
+}
+
 .pv-sheet__static-dialog {
   position: static;
   width: 100%;

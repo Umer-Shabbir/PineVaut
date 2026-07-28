@@ -1,4 +1,4 @@
-import { NavLink } from 'react-router';
+import { Link, NavLink, useLocation } from 'react-router';
 import { Logo } from '@/components/Logo';
 import { SpaceSwitcher } from '@/components/SpaceSwitcher';
 import { UserMenu } from '@/components/UserMenu';
@@ -82,12 +82,54 @@ const SettingsIcon = () => (
   </svg>
 );
 
+const SearchIcon = () => (
+  <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+    <circle cx="8" cy="8" r="4.6" stroke="currentColor" strokeWidth="1.3" />
+    <path d="M11.5 11.5 15 15" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+  </svg>
+);
+
+const RecentIcon = () => (
+  <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+    <circle cx="9" cy="9" r="6.4" stroke="currentColor" strokeWidth="1.3" />
+    <path d="M9 5.4V9l2.6 1.7" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+
+const StarIcon = () => (
+  <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+    <path
+      d="M9 2.8l1.9 3.9 4.3.6-3.1 3 .8 4.3L9 12.5l-3.9 2.1.8-4.3-3.1-3 4.3-.6L9 2.8Z"
+      stroke="currentColor"
+      strokeWidth="1.3"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
 const TrashIcon = () => (
   <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
     <path d="M3.4 5.1h11.2M7 5.1V4a.9.9 0 0 1 .9-.9h2.2A.9.9 0 0 1 11 4v1.1" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
     <path d="M4.7 5.1 5.5 14a.9.9 0 0 0 .9.8h5.2a.9.9 0 0 0 .9-.8l.8-8.9" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
   </svg>
 );
+
+const LargeFilesIcon = () => (
+  <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+    <path d="M3.4 13.6h2.8V8H3.4v5.6Zm4.2 0h2.8V4.4H7.6v9.2Zm4.2 0h2.8V10h-2.8v3.6Z" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+  </svg>
+);
+
+/**
+ * The four ways of looking at the whole tree (DESIGN.md §4.8). `mode` is null for the search form itself,
+ * which is the page's default — so the absence of the query parameter is what makes it the active one.
+ */
+const LENS_LINKS = [
+  { mode: null, label: 'Search', icon: SearchIcon },
+  { mode: 'recent', label: 'Recent', icon: RecentIcon },
+  { mode: 'starred', label: 'Starred', icon: StarIcon },
+  { mode: 'large', label: 'Large files', icon: LargeFilesIcon },
+] as const;
 
 function navClass({ isActive }: { isActive: boolean }) {
   return `pv-sidebar__link${isActive ? ' pv-sidebar__link--active' : ''}`;
@@ -105,6 +147,10 @@ export function Sidebar({
   onLogOut,
   onNavigate,
 }: SidebarProps) {
+  const location = useLocation();
+  const onSearch = location.pathname === '/search';
+  const searchMode = new URLSearchParams(location.search).get('mode');
+
   return (
     <div className="pv-sidebar">
       <div className="pv-sidebar__brand">
@@ -162,6 +208,24 @@ export function Sidebar({
             />
           </div>
         )}
+
+        {/* The search and the lenses, under the spaces (DESIGN.md §4.8). They belong with Files rather than
+            beside it: each is a different way of looking at the same tree, not a different part of the app —
+            which is also why they carry no space of their own and reach across all of them.
+
+            Plain `Link` with the active state worked out by hand, because these four share one pathname and
+            differ only by query — `NavLink` matches on pathname, so all four would light up at once. */}
+        {LENS_LINKS.map(({ mode, label, icon: Icon }) => (
+          <Link
+            key={label}
+            to={mode ? `/search?mode=${mode}` : '/search'}
+            onClick={onNavigate}
+            className={navClass({ isActive: onSearch && (searchMode ?? null) === (mode ?? null) })}
+          >
+            <Icon />
+            <span>{label}</span>
+          </Link>
+        ))}
 
         {/* Under Files and under the spaces, because that is where it belongs in the member's mental
             model: it is where their files go, not a separate part of the app (DESIGN.md §4.6). */}

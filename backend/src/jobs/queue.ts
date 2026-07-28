@@ -21,6 +21,16 @@ export const QUEUE_HOUSEKEEPING = 'housekeeping';
  * test file on the household's real Drives forever. It is started by a person, once, on purpose.
  */
 export const QUEUE_RESTORE_DRILL = 'restore-drill';
+/**
+ * Copying a file's bytes into a second, independent file (DESIGN.md §4.8, `src/jobs/nodeCopy.ts`).
+ *
+ * Its own queue rather than a variant of {@link QUEUE_UPLOAD}, because the two differ in where the
+ * plaintext comes from and in nothing else that matters: an upload reads the scratch disk and deletes it
+ * afterwards, a copy reads the pool through `fetchChunkBlob`. Keeping them apart means a household
+ * copying a large folder cannot starve the queue an ordinary upload is waiting on, and each gets its own
+ * retry history.
+ */
+export const QUEUE_NODE_COPY = 'node-copy';
 
 export interface UploadJobData {
   nodeId: string;
@@ -32,6 +42,16 @@ export interface UploadJobData {
 export interface ChunkCleanupJobData {
   /** Copies to remove from Drive, already detached from the (deleted) node they belonged to. */
   locations: { googleAccountId: string; remotePath: string; sizeBytes: number }[];
+}
+
+export interface NodeCopyJobData {
+  /** The file being copied *from* — resolved when the job runs, so a delete in between is noticed. */
+  sourceNodeId: string;
+  /** The `pending` row waiting for the bytes, already holding its quota reservation. */
+  targetNodeId: string;
+  jobId: string;
+  /** Both nodes belong to this member; the job re-checks rather than trusting the ids alone. */
+  ownerUserId: string;
 }
 
 export interface AccountEvacuationJobData {
@@ -98,6 +118,7 @@ export async function startJobRunner(handlers: {
   onAccountEvacuation: (data: AccountEvacuationJobData) => Promise<void>;
   onHousekeeping: (data: HousekeepingJobData) => Promise<void>;
   onRestoreDrill: (data: RestoreDrillJobData) => Promise<void>;
+  onNodeCopy: (data: NodeCopyJobData) => Promise<void>;
 }): Promise<void> {
   if (boss) return;
 
@@ -119,6 +140,7 @@ export async function startJobRunner(handlers: {
   await instance.createQueue(QUEUE_ACCOUNT_EVACUATION);
   await instance.createQueue(QUEUE_HOUSEKEEPING);
   await instance.createQueue(QUEUE_RESTORE_DRILL);
+  await instance.createQueue(QUEUE_NODE_COPY);
 
   // One upload at a time. This process also serves HTTP on a 512 MB free tier, and an upload job
   // holds a chunk plus its ciphertext in memory (ARCHITECTURE.md §9).
@@ -127,6 +149,17 @@ export async function startJobRunner(handlers: {
     { batchSize: 1, pollingIntervalSeconds: 2 },
     async (jobs) => {
       for (const job of jobs) await handlers.onUpload(job.data);
+    },
+  );
+
+  // One at a time for the same reason uploads are: a copy holds one chunk's plaintext and its ciphertext
+  // at once. Polled as slowly as the evacuation, because a copy is something a member starts and then
+  // goes away from, not something they watch a progress bar for.
+  await instance.work<NodeCopyJobData>(
+    QUEUE_NODE_COPY,
+    { batchSize: 1, pollingIntervalSeconds: 5 },
+    async (jobs) => {
+      for (const job of jobs) await handlers.onNodeCopy(job.data);
     },
   );
 

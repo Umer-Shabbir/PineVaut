@@ -6,9 +6,19 @@
 // Thin by construction: requireSession (src/auth/middleware.ts) already resolves
 // id/displayName/email/role/quotaBytes onto req.authUser; only usedBytes needs deriving.
 import { Router } from 'express';
+import type { Request } from 'express';
 import { z } from 'zod';
-import { requireSessionAllowingPasswordChange } from '@/auth/middleware';
-import { changeOwnPassword, getUsedBytes } from '@/services/users';
+import { auth } from '@/auth';
+import { requireSession, requireSessionAllowingPasswordChange } from '@/auth/middleware';
+import { getSetting } from '@/services/settings';
+import {
+  changeOwnDisplayName,
+  changeOwnPassword,
+  getUsedBytes,
+  listOwnSessions,
+  revokeOtherOwnSessions,
+  revokeOwnSession,
+} from '@/services/users';
 import { fromNodeHeaders } from 'better-auth/node';
 
 export const meRouter = Router();
@@ -28,6 +38,15 @@ meRouter.get('/', async (req, res, next) => {
         quotaBytes: req.authUser!.quotaBytes,
         usedBytes,
         mustChangePassword: req.authUser!.mustChangePassword,
+        /**
+         * **The one household setting a member is told**, and the reason is that the alternative is
+         * worse: the browser has to decide whether clicking a file name opens a preview or starts a
+         * download (DESIGN.md §4.8), and a constant compiled into the bundle would go stale the moment
+         * an admin moved the setting. `/api/settings` stays admin-only (ARCHITECTURE.md §8, §11) — this
+         * is one threshold, it is not policy anybody can act on, and the server enforces it regardless
+         * of what the client believes.
+         */
+        previewMaxBytes: await getSetting('previewMaxBytes'),
       },
     });
   } catch (err) {
@@ -64,3 +83,73 @@ meRouter.post('/password', async (req, res, next) => {
     next(err);
   }
 });
+
+/**
+ * Self-service account management (DESIGN.md §4.9).
+ *
+ * **Behind the password gate, unlike everything above.** `/api/me` as a whole stays reachable while
+ * `must_change_password` is set, because that is how the app discovers the gate and how Screen 3 lifts it
+ * (ARCHITECTURE.md §5) — but that exemption exists for exactly those two things. Renaming yourself and
+ * managing sessions are ordinary authenticated actions, so they get the ordinary middleware: a member who
+ * hasn't chosen their own password yet has nothing to do here.
+ */
+const accountRouter = Router();
+accountRouter.use(requireSession);
+
+const displayNameSchema = z.object({ displayName: z.string().trim().min(1).max(80) });
+
+accountRouter.patch('/', async (req, res, next) => {
+  try {
+    const { displayName } = displayNameSchema.parse(req.body);
+    const updated = await changeOwnDisplayName(fromNodeHeaders(req.headers), displayName);
+    res.json({ user: { id: req.authUser!.id, displayName: updated } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * Which session is asking, so the list can mark it and "sign out everywhere else" can spare it.
+ *
+ * Resolved here rather than added to `req.authUser`: the middleware's job is authorization, and only these
+ * three routes care *which* session it is (`src/auth/middleware.ts`). One extra in-process call on three
+ * rarely-used routes is cheaper than a field every route would carry.
+ */
+async function currentSessionId(req: Request): Promise<string | null> {
+  const resolved = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) });
+  return resolved?.session.id ?? null;
+}
+
+accountRouter.get('/sessions', async (req, res, next) => {
+  try {
+    const sessions = await listOwnSessions(req.authUser!.id, await currentSessionId(req));
+    res.json({ sessions });
+  } catch (err) {
+    next(err);
+  }
+});
+
+accountRouter.delete('/sessions/:id', async (req, res, next) => {
+  try {
+    const { id } = z.object({ id: z.string().min(1).max(255) }).parse(req.params);
+    await revokeOwnSession(fromNodeHeaders(req.headers), req.authUser!.id, id);
+    res.status(204).end();
+  } catch (err) {
+    next(err);
+  }
+});
+
+accountRouter.post('/sessions/revoke-others', async (req, res, next) => {
+  try {
+    const ended = await revokeOtherOwnSessions(
+      fromNodeHeaders(req.headers),
+      req.authUser!.id,
+      await currentSessionId(req),
+    );
+    res.json({ ended });
+  } catch (err) {
+    next(err);
+  }
+});
+
+meRouter.use(accountRouter);

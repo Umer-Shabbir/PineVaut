@@ -6,7 +6,7 @@
 // Since spaces (DESIGN.md §3) every node also belongs to exactly one of the owner's spaces, and
 // `parentId === null` means "at the root of that space" rather than "at the root of everything".
 // A space id is authorized the same way a node id is: through the owner, never taken on trust.
-import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { db } from '@/db';
 import { activityLog, nodes } from '@/db/schema';
 import { ConflictError, ForbiddenError, NameTakenError, NotFoundError } from '@/lib/errors';
@@ -16,6 +16,16 @@ import { checkRoomFor, getOwnedSpace } from '@/services/spaces';
 import { collectStoredLocations } from '@/services/storage';
 
 export type NodeRow = typeof nodes.$inferSelect;
+
+/**
+ * Either the module's `db` or a transaction opened on it.
+ *
+ * Structural rather than Drizzle's own transaction type, which is generic over the whole schema and
+ * awkward to name: what a caller actually needs to promise is that these four verbs are available on
+ * whatever it hands over. Used by the one function that must run inside somebody else's transaction
+ * ({@link supersedeWithVersion}).
+ */
+export type TreeWriter = Pick<typeof db, 'select' | 'insert' | 'update' | 'delete'>;
 
 function parentClause(parentId: string | null) {
   return parentId === null ? isNull(nodes.parentId) : eq(nodes.parentId, parentId);
@@ -29,8 +39,20 @@ function parentClause(parentId: string | null) {
  * Written once and spread into each `and(...)` rather than repeated, because a listing that forgets it
  * shows a member files they deleted, and a *name-collision check* that forgets it refuses a name that
  * is no longer taken — which is the exact failure the Replace flow was built to remove.
+ *
+ * **Versions are the second half of it** (DESIGN.md §4.7). A superseded copy of a file is a full
+ * `nodes` row carrying `version_of_id`, and it is not in the tree either: it has the same name as the
+ * file it belongs to, in the same folder, so a listing that forgot this would show `budget.xlsx` four
+ * times and a collision check that forgot it would refuse every replace after the first. Both halves
+ * live in one constant for exactly that reason — the failure mode of forgetting either is a query
+ * that still runs and quietly answers wrongly.
  */
-const live = isNull(nodes.deletedAt);
+export const liveNodes = and(isNull(nodes.deletedAt), isNull(nodes.versionOfId));
+
+/** Local spelling of {@link liveNodes}. Exported under the longer name for `src/services/nodeSearch.ts`
+ * and `src/services/nodeCopy.ts`, which need the identical clause — sharing the constant across files is
+ * the same argument as sharing it across queries within one. */
+const live = liveNodes;
 
 /**
  * Throws unless `parentId` is a folder the user owns *inside `spaceId`* (null means that space's
@@ -77,8 +99,72 @@ export async function assertNoNameCollision(
   if (collision) throw new NameTakenError(name, collision.id, collision.type === 'file');
 }
 
+/**
+ * The nearest free name of the same shape — `report.pdf` → `report (2).pdf` → `report (3).pdf`.
+ *
+ * Two callers, and they are the two places where refusing would be the wrong answer. **Keep both** on
+ * upload (DESIGN.md §4.7) is a member saying "this is a different file that happens to share a name",
+ * and **copy** (§4.8) has no other sensible behaviour at all — duplicating something in place is by
+ * definition a name collision with itself.
+ *
+ * The suffix goes before the extension rather than after it, because a name whose extension has moved
+ * stops opening in the right application, which is a worse outcome than an ugly name. Counting starts
+ * at 2 (`report (2).pdf`), so the pair reads as "the first and the second" rather than the first and
+ * the zeroth.
+ */
+export async function uniqueName(
+  ownerUserId: string,
+  spaceId: string,
+  parentId: string | null,
+  name: string,
+): Promise<string> {
+  const dot = name.lastIndexOf('.');
+  // A leading dot is the whole name of a dotfile, not an extension — `.gitignore` must not become
+  // ` (2).gitignore`.
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const extension = dot > 0 ? name.slice(dot) : '';
+
+  const siblings = await db
+    .select({ name: nodes.name })
+    .from(nodes)
+    .where(and(eq(nodes.ownerUserId, ownerUserId), eq(nodes.spaceId, spaceId), parentClause(parentId), live));
+  const taken = new Set(siblings.map((s) => s.name.toLowerCase()));
+
+  if (!taken.has(name.toLowerCase())) return name;
+  // Bounded rather than a bare `while (true)`: a folder that somehow contained thousands of these
+  // should give up with a refusal the member can read, not spin against the database.
+  for (let n = 2; n <= 1000; n += 1) {
+    const candidate = `${stem} (${n})${extension}`;
+    if (!taken.has(candidate.toLowerCase())) return candidate;
+  }
+  throw new ConflictError(`There are too many copies of "${name}" here already.`);
+}
+
 export async function getOwnedNode(ownerUserId: string, nodeId: string): Promise<NodeRow> {
   const [node] = await db.select().from(nodes).where(and(eq(nodes.id, nodeId), live)).limit(1);
+  if (!node || node.ownerUserId !== ownerUserId) throw new NotFoundError();
+  return node;
+}
+
+/**
+ * The same lookup, plus the versions of a file (DESIGN.md §4.7).
+ *
+ * Only the two read paths use it — download and preview (`src/routes/download.ts`) — because reading an
+ * old version back is the entire point of keeping one, and the alternative (restore it, download it,
+ * restore the newer one) makes a member mutate their tree to look at something. Authorization is
+ * unchanged and is the part that matters: still `ownerUserId`, still a `404` for anything that isn't
+ * theirs (golden rule §2 #4).
+ *
+ * Everything that *writes* keeps using {@link getOwnedNode}, so a version can never be renamed, moved,
+ * trashed or replaced directly — it has no independent existence in the tree, and the only two things
+ * that can happen to it are being restored and being purged.
+ */
+export async function getOwnedFileForRead(ownerUserId: string, nodeId: string): Promise<NodeRow> {
+  const [node] = await db
+    .select()
+    .from(nodes)
+    .where(and(eq(nodes.id, nodeId), isNull(nodes.deletedAt)))
+    .limit(1);
   if (!node || node.ownerUserId !== ownerUserId) throw new NotFoundError();
   return node;
 }
@@ -164,13 +250,23 @@ export async function renameNode(ownerUserId: string, nodeId: string, name: stri
 }
 
 /**
- * BFS over children — fine at this app's scale (AGENTS.md §1: ~2-6 users).
+ * BFS over everything hanging off a node — fine at this app's scale (AGENTS.md §1: ~2-6 users).
+ *
+ * "Hanging off" is two edges, not one: a folder's **children** (`parent_id`) and a file's **versions**
+ * (`version_of_id`, DESIGN.md §4.7). Both have to travel with the thing they belong to, or a trashed
+ * file leaves its versions live and orphaned, a cross-space move leaves them in the old space, and a
+ * purge collects the wrong set of Drive copies to release. One walk over both edges is what keeps those
+ * three paths from each having to remember versions separately.
  *
  * `includeTrashed` exists for the two trash paths. Everywhere else wants the live subtree; restore and
  * purge want the subtree *as it was trashed*, whose rows all carry `deleted_at`, so filtering them out
- * would find nothing and restore a folder with none of its contents.
+ * would find nothing and restore a folder with none of its contents. Note it filters on `deleted_at`
+ * alone rather than on {@link live} — a version is never "live" by that definition, and excluding it
+ * here is exactly the bug this function exists to prevent.
+ *
+ * Exported for `src/services/nodeCopy.ts`, which needs the same walk to plan a folder copy.
  */
-async function collectDescendantIds(
+export async function collectDescendantIds(
   ownerUserId: string,
   rootId: string,
   includeTrashed = false,
@@ -184,8 +280,8 @@ async function collectDescendantIds(
       .where(
         and(
           eq(nodes.ownerUserId, ownerUserId),
-          inArray(nodes.parentId, frontier),
-          includeTrashed ? undefined : live,
+          or(inArray(nodes.parentId, frontier), inArray(nodes.versionOfId, frontier)),
+          includeTrashed ? undefined : isNull(nodes.deletedAt),
         ),
       );
     frontier = children.map((c) => c.id).filter((id) => !result.has(id));
@@ -231,7 +327,10 @@ export async function moveNode(
   await assertParentOwned(ownerUserId, targetSpaceId, targetParentId);
 
   if (targetParentId === nodeId) throw new ConflictError("Can't move a folder into itself.");
-  const descendants = node.type === 'folder' ? await collectDescendantIds(ownerUserId, nodeId) : new Set<string>();
+  // Walked for a file too, not just a folder: a file's versions hang off it (DESIGN.md §4.7) and a
+  // cross-space move has to carry them, or they stay behind in the old space still counting against its
+  // allowance while belonging to a file that is no longer in it.
+  const descendants = await collectDescendantIds(ownerUserId, nodeId);
   if (targetParentId !== null && descendants.has(targetParentId)) {
     throw new ConflictError("Can't move a folder into its own subfolder.");
   }
@@ -335,10 +434,16 @@ export async function listTrash(ownerUserId: string): Promise<TrashEntry[]> {
 
   // One grouped query for every trashed row of theirs rather than one per entry: a member emptying a
   // year of deletes should not cost a round trip each on a free-tier database (ARCHITECTURE.md §10).
+  // The two figures deliberately count different sets, and the difference is versions (DESIGN.md §4.7).
+  // `fileCount` is what the member is deciding about, so a file with three older versions is **one**
+  // file — counting four would make the trash misreport what is in it. `sizeBytes` is what the pool is
+  // actually holding, so those versions' bytes are in it: they were charged against the allowance while
+  // the file was live and they are released on the same purge, and quoting less here would promise back
+  // space that emptying the trash returns more of.
   const totals = await db
     .select({
       rootId: nodes.trashedRootId,
-      fileCount: sql<string>`count(*) filter (where ${nodes.type} = 'file' and ${nodes.state} <> 'error')`,
+      fileCount: sql<string>`count(*) filter (where ${nodes.type} = 'file' and ${nodes.state} <> 'error' and ${nodes.versionOfId} is null)`,
       sizeBytes: sql<string>`coalesce(sum(${nodes.sizeBytes}) filter (where ${nodes.type} = 'file' and ${nodes.state} <> 'error'), 0)`,
     })
     .from(nodes)
@@ -454,6 +559,252 @@ export async function purgeExpiredTrash(limit = 50): Promise<{ purged: number; r
 
   // `limit + 1` above is how "is there more after this batch" is answered without a second count.
   return { purged: batch.length, remaining: due.length > limit ? 1 : 0 };
+}
+
+// ── Versions (DESIGN.md §4.7, ARCHITECTURE.md §3 "Replace") ─────────────────
+
+/**
+ * The previous contents of a file, newest first.
+ *
+ * Ordered by `created_at` — when that content was *uploaded* — rather than by when it was superseded.
+ * They are the same order today, and `created_at` is the one that stays right if a version is ever
+ * restored and superseded again.
+ */
+export async function listVersions(ownerUserId: string, nodeId: string): Promise<NodeRow[]> {
+  await getOwnedNode(ownerUserId, nodeId);
+  return db
+    .select()
+    .from(nodes)
+    .where(and(eq(nodes.versionOfId, nodeId), eq(nodes.ownerUserId, ownerUserId), isNull(nodes.deletedAt)))
+    .orderBy(desc(nodes.createdAt));
+}
+
+/**
+ * How many versions each of these files has, for the listings that show the indicator.
+ *
+ * One grouped query for a whole folder rather than one per row — a folder of 200 files would otherwise
+ * cost 200 round trips on a free-tier database to render a column (ARCHITECTURE.md §10). Files with no
+ * versions are simply absent from the map rather than present as 0, so the caller's `?? 0` is the answer.
+ */
+export async function countVersionsFor(
+  ownerUserId: string,
+  nodeIds: string[],
+): Promise<Map<string, number>> {
+  if (nodeIds.length === 0) return new Map();
+  const rows = await db
+    .select({ versionOfId: nodes.versionOfId, count: sql<string>`count(*)` })
+    .from(nodes)
+    .where(
+      and(
+        eq(nodes.ownerUserId, ownerUserId),
+        inArray(nodes.versionOfId, nodeIds),
+        isNull(nodes.deletedAt),
+      ),
+    )
+    .groupBy(nodes.versionOfId);
+  return new Map(rows.filter((r) => r.versionOfId !== null).map((r) => [r.versionOfId!, Number(r.count)]));
+}
+
+/**
+ * Files the node that *was* there as a version of the one replacing it — the metadata half of a Replace
+ * when versions are switched on (DESIGN.md §4.7).
+ *
+ * **Nothing on Drive moves and no chunk row is touched.** The superseded row keeps its own chunks, its
+ * own size and its own mime type; the single thing that changes is that it now carries `version_of_id`,
+ * which takes it out of {@link live} and puts it in the new file's version list. That is what makes a
+ * version free to keep and instant to restore, and it is the same trick the trash uses one stamp over.
+ *
+ * The pointer names the **new** row, so the previous file's own versions have to be re-pointed onto it
+ * as well or they would be stranded behind a row that is no longer in the tree. One statement, and it
+ * is what keeps the chain one level deep — a version never has versions of its own.
+ *
+ * *A replace does change the file's node id, as it always has:* DESIGN.md §4.6 shipped Replace as
+ * "the file that is there moves to the trash and the new one takes its place", which minted a new row
+ * too. Versions change where the old row goes, not that there is a new one.
+ *
+ * **Takes a writer rather than opening its own transaction, and that is load-bearing.** The caller
+ * (`src/services/upload.ts`) has to insert the replacement row and re-point this one *atomically*: for
+ * the instant in between, two live siblings share one name, and ARCHITECTURE.md §4 records that
+ * everything downstream — a later move, rename or restore into that folder — assumes that cannot happen.
+ * A process killed inside that window would leave it permanently. So the transaction has to belong to
+ * whoever also creates the new row.
+ */
+export async function supersedeWithVersion(
+  writer: TreeWriter,
+  ownerUserId: string,
+  supersededId: string,
+  replacementId: string,
+): Promise<void> {
+  await writer
+    .update(nodes)
+    .set({ versionOfId: replacementId, starredAt: null, updatedAt: new Date() })
+    .where(and(eq(nodes.id, supersededId), eq(nodes.ownerUserId, ownerUserId)));
+  await writer
+    .update(nodes)
+    .set({ versionOfId: replacementId })
+    .where(and(eq(nodes.versionOfId, supersededId), eq(nodes.ownerUserId, ownerUserId)));
+}
+
+/**
+ * Drops the versions of a file past the retention count, oldest first, and releases their Drive copies.
+ *
+ * The purge is real rather than a move to the trash: a version that has fallen off the end of the list
+ * is not something the member is being offered any more, and putting it in the trash would give the
+ * same bytes a second clock and a second screen. This is the only place versions cost anything to keep,
+ * and it is what bounds `fileVersionsKept` to a real number of copies.
+ */
+export async function pruneVersions(ownerUserId: string, nodeId: string): Promise<number> {
+  const kept = await getSetting('fileVersionsKept');
+  const versions = await db
+    .select({ id: nodes.id })
+    .from(nodes)
+    .where(and(eq(nodes.versionOfId, nodeId), eq(nodes.ownerUserId, ownerUserId)))
+    .orderBy(desc(nodes.createdAt));
+
+  const surplus = versions.slice(kept);
+  if (surplus.length === 0) return 0;
+
+  const ids = surplus.map((v) => v.id);
+  const locations = await collectStoredLocations(ids);
+  await db.delete(nodes).where(and(inArray(nodes.id, ids), eq(nodes.ownerUserId, ownerUserId)));
+  await scheduleChunkCleanup(locations);
+  return ids.length;
+}
+
+/**
+ * Puts an older version back as the current file, and keeps what was current as a version of it — so
+ * restoring is itself undoable, and looking through history can never destroy anything.
+ *
+ * The three rows exchange pointers and nothing else: the version stops carrying `version_of_id` and so
+ * re-enters the tree, the file that was current starts carrying it, and the *other* versions are
+ * re-pointed at the row that is now current. No bytes move, exactly as
+ * {@link supersedeWithVersion} doesn't move any.
+ *
+ * The restored row takes the **current** row's name and place, not its own. A file renamed or moved
+ * after a version was made has versions that still carry the old name (a rename deliberately doesn't
+ * touch them — they aren't in the tree to be renamed), and a restore that brought the old name back
+ * would look like it had renamed the member's file behind their back.
+ *
+ * Refused while the current file is `pending`: its bytes are still arriving, and the row that would
+ * become the version is not finished being what it is yet.
+ */
+export async function restoreVersion(
+  ownerUserId: string,
+  nodeId: string,
+  versionId: string,
+): Promise<NodeRow> {
+  const current = await getOwnedNode(ownerUserId, nodeId);
+  if (current.state === 'pending') {
+    throw new ConflictError('This file is still being processed. Try again once it has finished.');
+  }
+
+  const [version] = await db
+    .select()
+    .from(nodes)
+    .where(
+      and(
+        eq(nodes.id, versionId),
+        eq(nodes.versionOfId, nodeId),
+        eq(nodes.ownerUserId, ownerUserId),
+        isNull(nodes.deletedAt),
+      ),
+    )
+    .limit(1);
+  if (!version) throw new NotFoundError();
+
+  const now = new Date();
+  const [restored] = await db.transaction(async (tx) => {
+    // The other versions first, while `version_of_id` still names the outgoing current row — after the
+    // next statement there would be no way to tell them apart from the row being demoted.
+    await tx
+      .update(nodes)
+      .set({ versionOfId: versionId })
+      .where(
+        and(eq(nodes.versionOfId, nodeId), eq(nodes.ownerUserId, ownerUserId), ne(nodes.id, versionId)),
+      );
+    await tx
+      .update(nodes)
+      .set({ versionOfId: versionId, starredAt: null, updatedAt: now })
+      .where(and(eq(nodes.id, nodeId), eq(nodes.ownerUserId, ownerUserId)));
+    return tx
+      .update(nodes)
+      .set({
+        versionOfId: null,
+        name: current.name,
+        parentId: current.parentId,
+        spaceId: current.spaceId,
+        starredAt: current.starredAt,
+        updatedAt: now,
+      })
+      .where(and(eq(nodes.id, versionId), eq(nodes.ownerUserId, ownerUserId)))
+      .returning();
+  });
+
+  return restored;
+}
+
+// ── Lenses and small tree operations (DESIGN.md §4.8) ───────────────────────
+
+/**
+ * Stars or unstars one of the member's own nodes.
+ *
+ * Folders can be starred as well as files: "the folder I am working out of" is at least as common a
+ * thing to want back quickly as a single document, and the Starred lens is a list of nodes rather than a
+ * list of files. A version cannot be starred — {@link getOwnedNode} can't reach one — and being
+ * superseded clears the star, because what the member starred is the file, not that particular content.
+ */
+export async function setStarred(ownerUserId: string, nodeId: string, starred: boolean): Promise<NodeRow> {
+  await getOwnedNode(ownerUserId, nodeId);
+  const [updated] = await db
+    .update(nodes)
+    .set({ starredAt: starred ? new Date() : null })
+    .where(and(eq(nodes.id, nodeId), eq(nodes.ownerUserId, ownerUserId)))
+    .returning();
+  return updated;
+}
+
+/**
+ * Resolves a relative folder path, creating the levels that don't exist yet, and returns the leaf.
+ *
+ * This is what a **folder upload** needs (DESIGN.md §4.7): dropping a directory gives the browser a flat
+ * list of files each carrying its own `a/b/c/file.txt`, and every one of them needs `a/b/c` to exist
+ * before its bytes can be reserved. Doing it here rather than in the client is one round trip per
+ * distinct folder instead of one per *level* per file, which at Neon's latency (ARCHITECTURE.md §10) is
+ * the difference between a folder of 200 files uploading and appearing to hang.
+ *
+ * Idempotent by construction — an existing folder of that name is reused rather than refused, which is
+ * also what makes a second drop of the same directory merge into it rather than failing. A **file**
+ * already occupying one of the names is refused: continuing would mean creating a folder with the same
+ * name as a file in the same place, which sibling-name uniqueness forbids anyway (ARCHITECTURE.md §4).
+ */
+export async function ensureFolderPath(
+  ownerUserId: string,
+  spaceId: string,
+  parentId: string | null,
+  path: string[],
+): Promise<NodeRow | null> {
+  await assertParentOwned(ownerUserId, spaceId, parentId);
+
+  let currentId = parentId;
+  let current: NodeRow | null = null;
+
+  for (const segment of path) {
+    const existing = await findNameCollision(ownerUserId, spaceId, currentId, segment);
+    if (existing && existing.type === 'folder') {
+      current = existing;
+    } else if (existing) {
+      throw new ConflictError(`"${segment}" is already a file here, so it can't also be a folder.`);
+    } else {
+      const [created] = await db
+        .insert(nodes)
+        .values({ ownerUserId, spaceId, parentId: currentId, name: segment, type: 'folder', state: 'ready' })
+        .returning();
+      current = created;
+    }
+    currentId = current.id;
+  }
+
+  return current;
 }
 
 export async function bulkMove(

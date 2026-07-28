@@ -44,6 +44,7 @@ const ADMIN: CurrentUser = {
   quotaBytes: 20 * GIB,
   usedBytes: 4 * GIB,
   mustChangePassword: false,
+  previewMaxBytes: 25 * 1024 * 1024,
 };
 
 function member(overrides: Partial<HouseholdMember> = {}): HouseholdMember {

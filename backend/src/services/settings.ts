@@ -137,6 +137,60 @@ export const SETTING_DEFINITIONS = {
   },
 
   /**
+   * **How many previous versions of a file are kept** (DESIGN.md §4.7 "Versions", ARCHITECTURE.md §3
+   * "Replace").
+   *
+   * Replacing a file used to move the old one to the trash, which made "I edited this document" a
+   * recoverable act but a *destructive-looking* one: the previous copy left the folder, landed in a
+   * screen the member visits to delete things, and disappeared for good on the trash's clock rather
+   * than when a newer version replaced it. Versions are the same promise expressed the way somebody
+   * editing a document means it — the file stays where it is, and the last few of what it used to be
+   * stay attached to it.
+   *
+   * **Versions count against the allowance**, exactly as trashed files do (§4.6) and for the same
+   * reason: the bytes are genuinely on the pooled Drives, and a usage bar that said otherwise would be
+   * lying. That is what makes this number a real cost and worth an admin's control.
+   *
+   * **0 restores the pre-versions behaviour exactly** — a Replace puts the previous file in the trash,
+   * which is what DESIGN.md §4.6 shipped and what a household that would rather have one clock than
+   * two can keep. The ceiling is 20 because every version is a whole extra copy of a file: at 20, one
+   * frequently-edited document can quietly eat twenty times its own size.
+   */
+  fileVersionsKept: {
+    group: 'uploads',
+    label: 'Previous versions kept per file',
+    help: 'When a file is replaced, this many older versions stay attached to it and can be restored. They use the allowance, because they are really stored. Zero sends the previous file to Trash instead, as it did before.',
+    unit: 'count',
+    default: 3,
+    min: 0,
+    max: 20,
+    appliesToNewWorkOnly: true,
+  },
+
+  /**
+   * **The largest file the app will open in the browser rather than download** (DESIGN.md §4.8
+   * "Preview", ARCHITECTURE.md §8 `/api/download/:nodeId?disposition=inline`).
+   *
+   * A preview is a whole ordinary download: every chunk pulled back from Google, decrypted and streamed
+   * (§3 "Read"), by a 512 MB process that is also serving HTTP (§9). The difference is that a member
+   * clicks a file name to get one, so it can happen by accident on a 4 GB video in a way pressing
+   * Download cannot. The cap is what makes clicking a large file offer the download instead of quietly
+   * spending several minutes of Drive traffic.
+   *
+   * It bounds nothing about correctness — the download route has no cap and needs none, because it
+   * streams with backpressure and never holds a file in memory.
+   */
+  previewMaxBytes: {
+    group: 'uploads',
+    label: 'Preview files up to',
+    help: 'Files this size or smaller open in the app when clicked. Larger ones offer a download instead, since a preview has to pull the whole file back from Google first.',
+    unit: 'bytes',
+    default: 25 * MiB,
+    min: 1 * MiB,
+    max: 256 * MiB,
+  },
+
+  /**
    * DESIGN.md §8: what a self-signed-up member starts with. Decided as 5 GiB on 2026-07-27 and stated
    * there to be the admin's to change "at any time from Screen 13 or 14" — which was true only for a
    * member who already existed. This is the same decision for the ones who don't yet.

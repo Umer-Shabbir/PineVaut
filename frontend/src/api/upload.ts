@@ -33,13 +33,17 @@ export interface UploadRefusal {
 }
 
 /**
- * What to do about a file of that name already being there (DESIGN.md §4.6).
+ * What to do about a file of that name already being there (DESIGN.md §4.6, §4.7).
  *
- * Defaults to `reject` everywhere, and `replace` is only ever sent because the member pressed the
- * button — the server treats an absent value as `reject` for the same reason, so a client cannot
- * destroy something it never mentioned by omitting a field.
+ * Defaults to `reject` everywhere, and the other two are only ever sent because the member pressed a
+ * button — the server treats an absent value as `reject` for the same reason, so a client cannot destroy
+ * something it never mentioned by omitting a field.
+ *
+ * `replace` is an update: the file that is there keeps its contents as a **version** of the new one, or
+ * goes to the trash if the household keeps no versions. `keepBoth` is the answer when it isn't an update
+ * at all — the new file lands beside the old one under a disambiguated name, and nothing is superseded.
  */
-export type UploadConflictPolicy = 'reject' | 'replace';
+export type UploadConflictPolicy = 'reject' | 'replace' | 'keepBoth';
 
 export interface UploadHandle {
   pause: () => void;

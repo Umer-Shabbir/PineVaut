@@ -6,6 +6,10 @@ interface FileBrowserToolbarProps {
   filterValue: string;
   onFilterChange: (value: string) => void;
   onNewFolder: () => void;
+  /** Opens the directory picker (DESIGN.md §4.7). Dropping a folder works too, but not everyone drags. */
+  onUploadFolder: () => void;
+  /** Everything the member has, across spaces — the browser's filter only ever sees one folder. */
+  onSearchEverywhere: () => void;
   sortField: SortField;
   sortDirection: SortDirection;
   onMobileSortChange: (field: SortField, direction: SortDirection) => void;
@@ -28,6 +32,8 @@ export function FileBrowserToolbar({
   filterValue,
   onFilterChange,
   onNewFolder,
+  onUploadFolder,
+  onSearchEverywhere,
   sortField,
   sortDirection,
   onMobileSortChange,
@@ -66,9 +72,14 @@ export function FileBrowserToolbar({
 
   return (
     <div className="pv-toolbar">
-      <Button variant="secondary" size="sm" onClick={onNewFolder}>
-        New folder
-      </Button>
+      <div className="pv-toolbar__left">
+        <Button variant="secondary" size="sm" onClick={onNewFolder}>
+          New folder
+        </Button>
+        <Button variant="secondary" size="sm" onClick={onUploadFolder}>
+          Upload a folder
+        </Button>
+      </div>
 
       <div className="pv-toolbar__right">
         <select
@@ -100,6 +111,12 @@ export function FileBrowserToolbar({
             onChange={(event) => onFilterChange(event.target.value)}
           />
         </div>
+
+        {/* The filter beside it only ever looks at this folder, which is exactly the moment somebody wants
+            to look everywhere — so the way out sits next to the thing that fell short (DESIGN.md §4.8). */}
+        <Button variant="ghost" size="sm" onClick={onSearchEverywhere}>
+          Search everywhere
+        </Button>
       </div>
     </div>
   );

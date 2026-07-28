@@ -42,11 +42,11 @@ const createMetadataSchema = z.object({
   filename: z.string().trim().min(1).max(255),
   filetype: z.string().max(255).optional(),
   /**
-   * What to do about a file already sitting there under that name (DESIGN.md §4.6). Absent means
-   * `reject`, so an ordinary upload is unchanged and only a deliberate Replace sends this — a client
-   * cannot destroy something it never mentioned by omitting a field.
+   * What to do about a file already sitting there under that name (DESIGN.md §4.6, §4.7). Absent means
+   * `reject`, so an ordinary upload is unchanged and only a deliberate Replace or Keep both sends this —
+   * a client cannot destroy something it never mentioned by omitting a field.
    */
-  onConflict: z.enum(['reject', 'replace']).default('reject'),
+  onConflict: z.enum(['reject', 'replace', 'keepBoth']).default('reject'),
 });
 
 function tusError(err: unknown): { status_code: number; body: string } {

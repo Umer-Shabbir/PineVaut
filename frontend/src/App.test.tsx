@@ -40,6 +40,7 @@ const MEMBER: CurrentUser = {
   quotaBytes: 5 * 1024 ** 3,
   usedBytes: 0,
   mustChangePassword: false,
+  previewMaxBytes: 25 * 1024 * 1024,
 };
 
 const ADMIN: CurrentUser = { ...MEMBER, id: 'admin-1', displayName: 'Ada', role: 'admin' };

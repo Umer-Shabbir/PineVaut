@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router';
 import { Meter } from '@/components/Meter';
 import { formatBytes, initials } from '@/lib/format';
 import type { ThemeMode } from '@/lib/theme';
@@ -104,6 +105,21 @@ export function UserMenu({
           </div>
 
           <div className="pv-user-menu__divider" role="separator" />
+
+          {/**
+           * The route to the member's own account (DESIGN.md §4.9).
+           *
+           * This menu is where somebody looks for "my settings", and until now the only things they could
+           * do here were flick the theme and log out — a password change meant asking the admin for a
+           * reset, which ends every session. It sits above the theme toggle because it is the substantive
+           * entry and the toggle is a switch people flick.
+           */}
+          <Link to="/account" className="pv-user-menu__item" role="menuitem" onClick={() => setOpen(false)}>
+            <span>Your account</span>
+            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+              <path d="M5.2 3.4 8.8 7l-3.6 3.6" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </Link>
 
           <button
             type="button"

@@ -147,6 +147,18 @@
   background: var(--raised);
 }
 
+/* One of the items is a Link rather than a button (Your account), so it needs the two things an anchor
+   brings with it undone: the underline and the inherited link colour. */
+a.pv-user-menu__item {
+  text-decoration: none;
+  color: var(--text);
+}
+
+a.pv-user-menu__item svg {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
 .pv-user-menu__item:focus-visible {
   outline: none;
   box-shadow: var(--focus-ring);

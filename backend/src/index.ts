@@ -15,6 +15,7 @@ import { errorHandler } from '@/lib/errors';
 import { startJobRunner, stopJobRunner } from '@/jobs/queue';
 import { processChunkCleanup, processUpload } from '@/jobs/uploadProcessor';
 import { processAccountEvacuation } from '@/jobs/accountEvacuation';
+import { processNodeCopy } from '@/jobs/nodeCopy';
 import { processHousekeeping } from '@/jobs/housekeeping';
 import { processRestoreDrill } from '@/jobs/restoreDrill';
 import { nodesRouter } from '@/routes/nodes';
@@ -190,6 +191,7 @@ startJobRunner({
   onAccountEvacuation: processAccountEvacuation,
   onHousekeeping: processHousekeeping,
   onRestoreDrill: processRestoreDrill,
+  onNodeCopy: processNodeCopy,
 })
   .then(() => console.log('PineVault job runner started'))
   .catch((err: unknown) => {

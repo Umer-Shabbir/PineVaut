@@ -4,6 +4,8 @@ import Signup from '@/pages/Signup';
 import SetPassword from '@/pages/SetPassword';
 import AcceptInvite from '@/pages/AcceptInvite';
 import Files from '@/pages/Files';
+import Search from '@/pages/Search';
+import Account from '@/pages/Account';
 import Trash from '@/pages/Trash';
 import Overview from '@/pages/Overview';
 import Settings from '@/pages/Settings';
@@ -61,6 +63,12 @@ export default function App() {
 
       <Route element={<RequireAuth />}>
         <Route path="/files" element={<Files />} />
+        {/* Search and the three lenses (DESIGN.md §4.8). Member-facing and scoped to the session by the
+            server, like /files and /trash — an admin gets no view of anyone else's tree here either. */}
+        <Route path="/search" element={<Search />} />
+        {/* The member's own account (DESIGN.md §4.9) — name, password, sessions. Deliberately not under
+            RequireAdmin: it is the one screen in the app that is only ever about the person looking at it. */}
+        <Route path="/account" element={<Account />} />
         {/* Every member's own trash (DESIGN.md §4.6) — not admin-only: it holds their files, and the
             server scopes it to the session, so there is nothing here for an admin to administer. */}
         <Route path="/trash" element={<Trash />} />

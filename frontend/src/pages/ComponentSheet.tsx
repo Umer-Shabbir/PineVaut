@@ -18,11 +18,17 @@ import { StatusPill } from '@/components/StatusPill';
 import type { StatusTone } from '@/components/StatusPill';
 import { QuotaBar } from '@/components/QuotaBar';
 import { FileTable, FileTableSkeleton } from '@/components/FileTable';
+import { FileTypeIcon } from '@/components/FileTypeIcon';
+import { UploadTray } from '@/components/UploadTray';
 import { Breadcrumb } from '@/components/Breadcrumb';
 import { EmptyState } from '@/components/EmptyState';
 import { SkeletonBlock } from '@/components/Skeleton';
 import { useTheme } from '@/lib/theme';
 import type { FileNode, SortDirection, SortField } from '@/types/files';
+import type { UploadItem } from '@/types/upload';
+import '@/components/VersionsDialog.css';
+import '@/components/PreviewOverlay.css';
+import '@/pages/Search.css';
 import './ComponentSheet.css';
 
 type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'destructive';
@@ -397,6 +403,8 @@ const SHEET_NODES: FileNode[] = [
     sizeBytes: null,
     state: 'ready',
     modifiedAt: '2026-07-20T10:00:00Z',
+    starredAt: '2026-07-21T09:00:00Z',
+    versionCount: 0,
   },
   {
     id: 'sheet-file',
@@ -408,6 +416,10 @@ const SHEET_NODES: FileNode[] = [
     state: 'ready',
     modifiedAt: '2026-07-15T14:22:00Z',
     mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    starredAt: null,
+    // Two earlier versions, so the sheet shows the `v3` badge and the version action beside a row that has
+    // history — both are invisible on a file that has none (DESIGN.md §4.7).
+    versionCount: 2,
   },
 ];
 
@@ -433,6 +445,11 @@ function FileRowSection() {
           onMove={() => {}}
           onDelete={() => {}}
           onOpenMobileActions={() => {}}
+          onPreview={() => {}}
+          canPreview={() => true}
+          onCopy={() => {}}
+          onToggleStar={() => {}}
+          onShowVersions={() => {}}
         />
       </FieldDemo>
       <FieldDemo caption="Desktop row — hovered">
@@ -451,6 +468,11 @@ function FileRowSection() {
             onMove={() => {}}
             onDelete={() => {}}
             onOpenMobileActions={() => {}}
+            onPreview={() => {}}
+            canPreview={() => true}
+            onCopy={() => {}}
+            onToggleStar={() => {}}
+            onShowVersions={() => {}}
           />
         </div>
       </FieldDemo>
@@ -470,6 +492,11 @@ function FileRowSection() {
             onMove={() => {}}
             onDelete={() => {}}
             onOpenMobileActions={() => {}}
+            onPreview={() => {}}
+            canPreview={() => true}
+            onCopy={() => {}}
+            onToggleStar={() => {}}
+            onShowVersions={() => {}}
           />
         </div>
       </FieldDemo>
@@ -489,6 +516,11 @@ function FileRowSection() {
             onMove={() => {}}
             onDelete={() => {}}
             onOpenMobileActions={() => {}}
+            onPreview={() => {}}
+            canPreview={() => true}
+            onCopy={() => {}}
+            onToggleStar={() => {}}
+            onShowVersions={() => {}}
           />
         </div>
       </FieldDemo>
@@ -566,6 +598,122 @@ function DialogShellSection() {
           </Button>
         </div>
       </div>
+    </div>
+  );
+}
+
+/**
+ * The pieces added with the member-facing work of 2026-07-28 (DESIGN.md §4.7, §4.8, §6.7 — anything new
+ * belongs on this sheet in the same pass).
+ *
+ * The tray is the real component with real rows, because it takes no network: what is worth seeing is that a
+ * name clash offers *two* answers rather than one, and that the batch controls appear only when they would do
+ * something. The version row is static markup on the real class names — `VersionsDialog` fetches when it
+ * opens, and a sheet that made requests would be a worse sheet.
+ */
+function MemberFeaturesSection() {
+  const trayItems: UploadItem[] = [
+    { id: 'sheet-clash', name: 'Household budget.xlsx', sizeBytes: 218 * 1024, status: 'name-taken', progress: 0, existingIsFile: true },
+    { id: 'sheet-folder-clash', name: 'Receipts', sizeBytes: 0, status: 'name-taken', progress: 0, existingIsFile: false },
+    { id: 'sheet-failed', name: 'holiday-video.mp4', sizeBytes: 900 * 1024 * 1024, status: 'failed', progress: 40, errorMessage: 'The connection stopped before all of the file arrived.' },
+    { id: 'sheet-moving', name: 'scan.pdf', sizeBytes: 2 * 1024 * 1024, status: 'uploading', progress: 62 },
+  ];
+  const noop = () => {};
+
+  return (
+    <div className="pv-sheet__stack">
+      <FieldDemo caption="<UploadTray /> — a name clash offers both answers; the batch row appears only when it would act">
+        <div className="pv-sheet__tray-frame">
+          <UploadTray
+            items={trayItems}
+            collapsed={false}
+            onToggleCollapse={noop}
+            onDismiss={noop}
+            onPause={noop}
+            onResume={noop}
+            onCancel={noop}
+            onRetry={noop}
+            onReplace={noop}
+            onKeepBoth={noop}
+            onPauseAll={noop}
+            onResumeAll={noop}
+            onCancelAll={noop}
+            onRetryAllFailed={noop}
+          />
+        </div>
+      </FieldDemo>
+
+      <FieldDemo caption="Version row (VersionsDialog) — Download without restoring, and Restore that is its own undo">
+        <ul className="pv-versions__list">
+          <li className="pv-versions__row">
+            <div className="pv-versions__text">
+              <p className="pv-versions__label">The version before this one</p>
+              <p className="pv-versions__meta">204 KB · uploaded 12 Jul 2026 · replaced 28 Jul 2026</p>
+            </div>
+            <div className="pv-versions__actions">
+              <Button variant="ghost" size="sm">
+                Download
+              </Button>
+              <Button variant="secondary" size="sm">
+                Restore
+              </Button>
+            </div>
+          </li>
+          <li className="pv-versions__row">
+            <div className="pv-versions__text">
+              <p className="pv-versions__label">2 versions ago</p>
+              <p className="pv-versions__meta">198 KB · uploaded 3 Jul 2026 · replaced 12 Jul 2026</p>
+            </div>
+            <div className="pv-versions__actions">
+              <Button variant="ghost" size="sm">
+                Download
+              </Button>
+              <Button variant="secondary" size="sm">
+                Restore
+              </Button>
+            </div>
+          </li>
+        </ul>
+      </FieldDemo>
+
+      <FieldDemo caption="Search result row — the path is what makes a global result readable">
+        <ul className="pv-search__results">
+          <li className="pv-search__row">
+            <FileTypeIcon node={SHEET_NODES[1]} />
+            <div className="pv-search__text">
+              <p className="pv-search__name">
+                IMG_0431.jpg
+                <span className="pv-search__star" aria-label="Starred">
+                  ★
+                </span>
+              </p>
+              <p className="pv-search__meta">
+                <span className="pv-search__path">Photos/Corfu 2024</span> · 3.4 MB · 15 Jul 2026
+              </p>
+            </div>
+            <div className="pv-search__actions">
+              <Button variant="ghost" size="sm">
+                Preview
+              </Button>
+              <Button variant="secondary" size="sm">
+                Download
+              </Button>
+              <Button variant="ghost" size="sm">
+                Show
+              </Button>
+            </div>
+          </li>
+        </ul>
+      </FieldDemo>
+
+      <FieldDemo caption="Preview fallback — a kind the app won't render inline is an offer, not an apology">
+        <div className="pv-preview__fallback">
+          <p className="pv-preview__fallback-text">
+            This file is larger than 25.0 MB, so it opens by downloading instead.
+          </p>
+          <Button>Download instead</Button>
+        </div>
+      </FieldDemo>
     </div>
   );
 }
@@ -904,6 +1052,7 @@ const SECTIONS: { id: string; title: string; render: () => ReactNode }[] = [
   { id: 'folder-path', title: 'Folder path', render: FolderPathSection },
   { id: 'toasts', title: 'Toasts', render: ToastsSection },
   { id: 'dialog', title: 'Dialog shell', render: DialogShellSection },
+  { id: 'member-features', title: 'Versions, conflicts and search', render: MemberFeaturesSection },
   { id: 'skeletons', title: 'Skeletons', render: SkeletonsSection },
   { id: 'empty-state', title: 'Empty state pattern', render: EmptyStateSection },
   { id: 'contrast', title: 'Contrast audit', render: ContrastAuditSection },

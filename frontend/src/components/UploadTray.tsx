@@ -11,8 +11,19 @@ interface UploadTrayProps {
   onResume: (id: string) => void;
   onCancel: (id: string) => void;
   onRetry: (id: string) => void;
-  /** Send it again over the file that is in the way, which goes to the trash (DESIGN.md §4.6). */
+  /**
+   * Send it again as an update to the file that is in the way — which keeps its contents as a version, or
+   * goes to the trash where the household keeps none (DESIGN.md §4.6, §4.7).
+   */
   onReplace: (id: string) => void;
+  /** Send it again beside the file that is in the way, under a disambiguated name (DESIGN.md §4.7). */
+  onKeepBoth: (id: string) => void;
+  /** Pause every transfer still moving. */
+  onPauseAll: () => void;
+  onResumeAll: () => void;
+  /** Cancel everything unfinished, releasing the allowance each one had reserved. */
+  onCancelAll: () => void;
+  onRetryAllFailed: () => void;
 }
 
 function batchSummary(items: UploadItem[]) {
@@ -28,6 +39,25 @@ function batchSummary(items: UploadItem[]) {
   return { total: active.length, doneCount, remainingBytes };
 }
 
+/**
+ * What the batch controls should offer, from what is actually in the tray.
+ *
+ * Derived rather than tracked, because the tray's state is the union of several independent transfers and a
+ * separate "is the batch paused" flag would be a second source of truth that drifts the moment one row
+ * finishes. A control that would do nothing is not rendered at all — DESIGN.md §6.5 asks a view to be
+ * honest about its state, and a Pause all that pauses nothing is worse than no button.
+ */
+function batchControls(items: UploadItem[]) {
+  return {
+    canPause: items.some((i) => i.status === 'uploading'),
+    canResume: items.some((i) => i.status === 'paused'),
+    canRetry: items.some((i) => i.status === 'failed'),
+    canCancel: items.some(
+      (i) => i.status === 'uploading' || i.status === 'paused' || i.status === 'waiting' || i.status === 'queued',
+    ),
+  };
+}
+
 function TrayRow({
   item,
   onPause,
@@ -35,6 +65,7 @@ function TrayRow({
   onCancel,
   onRetry,
   onReplace,
+  onKeepBoth,
 }: {
   item: UploadItem;
   onPause: (id: string) => void;
@@ -42,18 +73,26 @@ function TrayRow({
   onCancel: (id: string) => void;
   onRetry: (id: string) => void;
   onReplace: (id: string) => void;
+  onKeepBoth: (id: string) => void;
 }) {
   /**
-   * The question, not a failure (DESIGN.md §4.6).
+   * The question, not a failure (DESIGN.md §4.6, §4.7).
    *
    * "Update this file" used to mean delete-then-upload, because a same-name upload had no answer to
-   * offer. Replace is that answer, and it names the consequence in the same breath rather than in a
-   * confirmation dialog on top of a tray row: the old one goes to the trash, so this is undoable.
+   * offer. There are now two answers, and they are genuinely different intentions rather than a choice
+   * and its confirmation — **Replace** means "this is a newer version of that", and **Keep both** means
+   * "this is a different file that happens to share a name". Offering only the first made the second
+   * unreachable except by renaming the file on disk first.
    *
-   * A folder in the way gets no button. Replacing it would trash everything inside it to make room for
-   * one file, which is not what anybody dragging a file means, and the server refuses it anyway.
+   * Both name their consequence in the same breath rather than behind a confirmation dialog stacked on a
+   * tray row: neither is destructive, which is exactly why they can be one click.
+   *
+   * A folder in the way gets neither button. Replacing it would trash everything inside it to make room
+   * for one file, and keeping both would put a file and a folder of one name in one place — the server
+   * refuses both, so offering them would be a dead end.
    */
   if (item.status === 'name-taken') {
+    const folderInTheWay = item.existingIsFile === false;
     return (
       <li className="pv-tray-row pv-tray-row--name-taken">
         <div className="pv-tray-row__top">
@@ -62,18 +101,25 @@ function TrayRow({
         </div>
         <div className="pv-tray-row__failed">
           <p className="pv-tray-row__note pv-tray-row__note--warning">
-            {item.existingIsFile === false
+            {folderInTheWay
               ? 'A folder here already has this name. Rename the file and try again.'
               : 'A file here already has this name.'}
           </p>
-          {item.existingIsFile !== false && (
-            <button type="button" className="pv-tray-row__retry" onClick={() => onReplace(item.id)}>
-              Replace
-            </button>
+          {!folderInTheWay && (
+            <span className="pv-tray-row__choices">
+              <button type="button" className="pv-tray-row__retry" onClick={() => onReplace(item.id)}>
+                Replace
+              </button>
+              <button type="button" className="pv-tray-row__retry" onClick={() => onKeepBoth(item.id)}>
+                Keep both
+              </button>
+            </span>
           )}
         </div>
-        {item.existingIsFile !== false && (
-          <p className="pv-tray-row__note">The one that is there now moves to your trash, so you can get it back.</p>
+        {!folderInTheWay && (
+          <p className="pv-tray-row__note">
+            Replace keeps the old one as an earlier version. Keep both adds a number to this one’s name.
+          </p>
         )}
       </li>
     );
@@ -172,9 +218,17 @@ function TrayRow({
       {item.status === 'failed' && (
         <div className="pv-tray-row__failed">
           <p className="pv-tray-row__note pv-tray-row__note--danger">{item.errorMessage ?? 'This upload failed.'}</p>
-          <button type="button" className="pv-tray-row__retry" onClick={() => onRetry(item.id)}>
-            Retry
-          </button>
+          <span className="pv-tray-row__choices">
+            <button type="button" className="pv-tray-row__retry" onClick={() => onRetry(item.id)}>
+              Retry
+            </button>
+            {/* Retry is only half an answer: a member who has decided not to try again needs a way to say
+                so, and dismissing the whole tray would take the rows still working with it. This also
+                clears the `error` row the server left behind so the name is free again (DESIGN.md §4.7). */}
+            <button type="button" className="pv-tray-row__retry" onClick={() => onCancel(item.id)}>
+              Remove
+            </button>
+          </span>
         </div>
       )}
     </li>
@@ -191,10 +245,17 @@ export function UploadTray({
   onCancel,
   onRetry,
   onReplace,
+  onKeepBoth,
+  onPauseAll,
+  onResumeAll,
+  onCancelAll,
+  onRetryAllFailed,
 }: UploadTrayProps) {
   if (items.length === 0) return null;
 
   const summary = batchSummary(items);
+  const batch = batchControls(items);
+  const showBatchRow = !collapsed && (batch.canPause || batch.canResume || batch.canRetry || batch.canCancel);
 
   return (
     <div className={`pv-tray${collapsed ? ' pv-tray--collapsed' : ''}`}>
@@ -237,6 +298,43 @@ export function UploadTray({
         </span>
       </button>
 
+      {/**
+       * Batch controls (DESIGN.md §4.7).
+       *
+       * The per-row buttons were always there and the batch ones were not, which meant a folder of two
+       * hundred files could be paused only two hundred times. Each is rendered only when it would do
+       * something, so the row is a statement about what the tray is currently doing as much as a set of
+       * controls.
+       */}
+      {showBatchRow && (
+        <div className="pv-tray__batch">
+          {batch.canPause && (
+            <button type="button" className="pv-tray__batch-btn" onClick={onPauseAll}>
+              Pause all
+            </button>
+          )}
+          {batch.canResume && (
+            <button type="button" className="pv-tray__batch-btn" onClick={onResumeAll}>
+              Resume all
+            </button>
+          )}
+          {batch.canRetry && (
+            <button type="button" className="pv-tray__batch-btn" onClick={onRetryAllFailed}>
+              Retry all failed
+            </button>
+          )}
+          {batch.canCancel && (
+            <button
+              type="button"
+              className="pv-tray__batch-btn pv-tray__batch-btn--danger"
+              onClick={onCancelAll}
+            >
+              Cancel all
+            </button>
+          )}
+        </div>
+      )}
+
       {!collapsed && (
         <ul className="pv-tray__list">
           {items.map((item) => (
@@ -248,6 +346,7 @@ export function UploadTray({
               onCancel={onCancel}
               onRetry={onRetry}
               onReplace={onReplace}
+              onKeepBoth={onKeepBoth}
             />
           ))}
         </ul>

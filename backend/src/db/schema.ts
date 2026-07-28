@@ -13,7 +13,7 @@
 // is keyed 1:1 to `user`) use a `text` id, because better-auth generates its own string ids at
 // insert time rather than relying on a Postgres default. All other domain tables use `uuid`
 // with `defaultRandom()` exactly as ARCHITECTURE.md describes.
-import { relations } from 'drizzle-orm';
+import { relations, sql } from 'drizzle-orm';
 import {
   bigint,
   boolean,
@@ -254,6 +254,36 @@ export const nodes = pgTable(
      * the whole subtree back in one act, exactly as it went in.
      */
     trashedRootId: uuid('trashed_root_id'),
+    /**
+     * **The previous contents of this file, kept as a version** (migration `0008`, DESIGN.md §4.7
+     * "Versions", ARCHITECTURE.md §3 "Replace").
+     *
+     * Non-null means this row is not a file in the member's tree at all — it is a superseded copy of
+     * the file it points at, reachable only from that file's version list. `version_of_id` names the
+     * **current** row, so the newest content always keeps the id the rest of the tree refers to: a
+     * download link, a breadcrumb or an `activity_log` entry taken before a replace still resolves to
+     * the file the member thinks of as that file.
+     *
+     * A version is a whole ordinary node row, deliberately, rather than a new table. Its chunks, its
+     * `chunk_locations`, its purge path, the integrity scan, `key-rewrap` and the metadata backup all
+     * work on it unchanged, because there is nothing new for them to know about — which is the same
+     * argument `trashed_root_id` makes for the trash one paragraph up.
+     *
+     * `ON DELETE CASCADE` against its own table is what keeps versions from outliving the file they
+     * belong to: purging a file drops its versions in the same statement, and `purgeNode` collects
+     * their stored locations first so the Drive copies are still found (`src/services/nodes.ts`).
+     *
+     * Versions **count against the member's allowance**, for exactly the reason trashed files do: the
+     * bytes really are on the pooled Drives. How many are kept is `settings.fileVersionsKept`; the
+     * oldest beyond that is purged when a new one is made.
+     */
+    versionOfId: uuid('version_of_id').references((): AnyPgColumn => nodes.id, { onDelete: 'cascade' }),
+    /**
+     * **When the member starred this** (migration `0008`, DESIGN.md §4.8 "Lenses"). Null means not
+     * starred. A timestamp rather than a boolean so the Starred lens can order by when it was starred
+     * without a second column, which is the order somebody who stars things actually wants.
+     */
+    starredAt: timestamp('starred_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -263,6 +293,12 @@ export const nodes = pgTable(
     // The trash view and the retention sweep both ask "what has this owner got in the trash, oldest
     // first". Without this each is a scan of the whole tree to find the few rows that aren't live.
     index('nodes_trashed_idx').on(t.ownerUserId, t.deletedAt),
+    // A file's version list, and the cascade that drops them with it. Both ask for "rows pointing at
+    // this one", which without an index is the whole tree read to find the two or three that do.
+    index('nodes_version_of_idx').on(t.versionOfId),
+    // The Starred lens. Partial rather than plain: almost nothing is starred, so indexing the nulls
+    // would be indexing the entire tree to find a handful of rows.
+    index('nodes_starred_idx').on(t.ownerUserId, t.starredAt).where(sql`${t.starredAt} is not null`),
   ],
 );
 

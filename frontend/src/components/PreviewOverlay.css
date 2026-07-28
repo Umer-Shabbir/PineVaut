@@ -1,0 +1,225 @@
+/* Inline file preview (DESIGN.md §4.8). Full-window rather than a dialog: a photo or a PDF wants the room,
+   and the Dialog shell caps at 480px for a reason that doesn't apply here. */
+.pv-preview {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+
+.pv-preview__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.pv-preview__meta {
+  min-width: 0;
+}
+
+.pv-preview__name {
+  margin: 0;
+  font-size: var(--text-base);
+  font-weight: var(--weight-medium);
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pv-preview__sub {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.pv-preview__bar-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
+.pv-preview__body {
+  position: relative;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  padding: var(--space-4);
+}
+
+.pv-preview__stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  max-width: 1100px;
+  min-height: 0;
+}
+
+/* Stepping through a folder without closing. Absolutely positioned so the stage keeps the full width for
+   the file itself — the buttons overlay the margin rather than taking a column from it. */
+.pv-preview__step {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 1;
+}
+
+.pv-preview__step--prev {
+  left: var(--space-3);
+}
+
+.pv-preview__step--next {
+  right: var(--space-3);
+}
+
+.pv-preview__image {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: var(--radius-card);
+}
+
+.pv-preview__frame {
+  width: 100%;
+  height: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+}
+
+/* Text and markdown are read, not viewed: they get a surface, a measure, and their own scroll. */
+.pv-preview__text,
+.pv-preview-md {
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  margin: 0;
+  padding: var(--space-6);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  color: var(--text);
+  font-size: var(--text-base);
+  line-height: var(--leading-body);
+}
+
+.pv-preview__text {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.pv-preview-md {
+  max-width: 72ch;
+  margin: 0 auto;
+}
+
+.pv-preview-md__heading {
+  margin: var(--space-6) 0 var(--space-2);
+  line-height: var(--leading-heading);
+  letter-spacing: var(--tracking-tight);
+}
+
+.pv-preview-md__heading:first-child {
+  margin-top: 0;
+}
+
+.pv-preview-md__para {
+  margin: 0 0 var(--space-3);
+}
+
+.pv-preview-md__list {
+  margin: 0 0 var(--space-3);
+  padding-left: var(--space-6);
+}
+
+.pv-preview-md__code {
+  margin: 0 0 var(--space-3);
+  padding: var(--space-3);
+  overflow-x: auto;
+  background: var(--sunken);
+  border-radius: var(--radius-control);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
+.pv-preview-md code {
+  padding: 1px var(--space-1);
+  background: var(--sunken);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
+.pv-preview-md__code code {
+  padding: 0;
+  background: none;
+}
+
+.pv-preview-md a {
+  color: var(--accent);
+}
+
+.pv-preview__loading {
+  width: 100%;
+  max-width: 640px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.pv-preview__loading-note {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+  text-align: center;
+}
+
+/* Not an error state: a file this app won't render inline is still perfectly downloadable, so the fallback
+   is an offer rather than an apology (DESIGN.md §6.5). */
+.pv-preview__fallback {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-8);
+  text-align: center;
+}
+
+.pv-preview__fallback-text {
+  margin: 0;
+  max-width: 44ch;
+  font-size: var(--text-base);
+  color: var(--text-secondary);
+}
+
+@media (max-width: 768px) {
+  .pv-preview__body {
+    padding: var(--space-2);
+  }
+
+  .pv-preview__step--prev {
+    left: 0;
+  }
+
+  .pv-preview__step--next {
+    right: 0;
+  }
+
+  .pv-preview__text,
+  .pv-preview-md {
+    padding: var(--space-4);
+  }
+}

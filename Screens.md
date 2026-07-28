@@ -16,8 +16,8 @@ Eighteen prompts. **Each one is self-contained** — the full design system is r
 | No self-service password reset | Follows from the above — members ask the admin. |
 | Filter within the current folder, no global search | No search route exists in `ARCHITECTURE.md` §8. |
 | ~~No trash, no undo — delete is permanent~~ **Overruled 2026-07-28 — see below.** | ~~`nodes.state` has no deleted value; adding one is a schema change.~~ |
-| No previews or thumbnails, ever | Previews are impossible under security Model 3, which §6 keeps as a live upgrade. |
-| Bulk move and delete, but no bulk download | Zipping server-side is heavy work — golden rule §2 #7. |
+| ~~No previews or thumbnails, ever~~ **Overruled 2026-07-28 — see below.** | ~~Previews are impossible under security Model 3, which §6 keeps as a live upgrade.~~ |
+| ~~Bulk move and delete, but no bulk download~~ **Overruled 2026-07-28 — see below.** | ~~Zipping server-side is heavy work — golden rule §2 #7.~~ |
 | Failure notices are in-app and persistent | Push needs the PWA phase; email is excluded above. |
 | Admin uses the identical Files screen, with an allowance | `DESIGN.md` §2 — isolation between members is real, including for the admin. |
 
@@ -28,6 +28,14 @@ Eighteen prompts. **Each one is self-contained** — the full design system is r
 **Three structural gaps closed on 2026-07-28, one of which overrules a decision in the table above.**
 
 *"No trash, no undo — delete is permanent" is no longer the product.* The reason given for it was accurate — "`nodes.state` has no deleted value; adding one is a schema change" — and that is exactly what was done (migration `0006` adds `nodes.deleted_at` and `nodes.trashed_root_id`; `state` was the wrong column for it, since a trashed file is still `ready`). What changed is the weighting: the cost was one migration, and the thing being bought was the only protection against a mis-click in an app whose entire purpose is keeping a household's files. **Screen 17** is the new screen; **Screen 5**'s delete now means "move to the trash" with no change to the action or its confirmation; **Screen 7**'s delete dialog keeps its wording, since it is still the confirmation for an act with a consequence; and **Screen 6** gains a *name-taken* row that offers **Replace**, because "update this file" used to mean delete-then-upload and now does not. See `DESIGN.md` §4.6.
+
+**Two more non-goals overruled on 2026-07-28, with the member-facing work in `DESIGN.md` §4.7–§4.9. Both reasons in the table were true; neither was a reason not to build the thing.**
+
+*"No previews or thumbnails, ever" — the reason was a cost accounted to the wrong model.* It said previews are impossible under Model 3, and that is correct (`ARCHITECTURE.md` §6 lists "no server-side previews/search" among that model's costs). But PineVault ships **Model 2**, where the server holds the keys and can decrypt on request — so what the table recorded was a reason to keep previews out of Model 3, applied to a product that isn't running it. Read the other way round, §6's cost list is a statement that previews *are* a Model 2 entitlement. **Screen 20** is the new screen, and it is deliberately narrow: four kinds, a size cap, and an allowlist that leaves out SVG and HTML because either can carry a script and rendering one from the API origin would reach the session cookie. Thumbnails are still not built — a thumbnail means decrypting every file in a folder to draw a grid, which is a different and much heavier proposition than opening the one file somebody clicked.
+
+*"No bulk download" — the reason was right about the work and wrong about where it goes.* Zipping is heavy, and golden rule §2 #7 keeps heavy work off HTTP handlers. But an archive is *streamed to a client*, and `ARCHITECTURE.md` §8 already settles this exact question for single downloads: "a background job has no HTTP response to stream into". So the folder zip runs where the download runs, with the same backpressure, and holds one chunk in memory at a time rather than a folder — which is what made the original objection reasonable and is the thing that isn't true of this implementation. **Screen 5**'s folder rows gain a download, and it is the same button and the same icon as a file's, because from the member's side it is the same act.
+
+*And the two smaller corrections those brought with them.* **Screen 6**'s name-taken row now offers **two** answers, not one: Replace, and **Keep both** — a member with a genuinely different file that happens to share a name previously had to rename it on disk first. Its failed row gains **Remove** beside Retry, because retry alone is half an answer. **Screen 7**'s delete dialog no longer "keeps its wording" as the note above promised it would; see Screen 7 for why that promise was the wrong one.
 
 *Two other gaps, both admin-side.* There was **no settings surface anywhere in the product** — every tunable was an environment variable or a constant in the source, so the admin's only levers were per-member quota and the four account actions. And **nothing could tell whether the background maintenance was running**: it depends on an external scheduler the household has to set up, and a pool that had silently stopped repairing itself looked identical to a healthy one on Screen 9. Both are **Screen 18**, and Screen 9 gains one attention item — maintenance overdue — which is ordered *above* every other item on that screen, because the rest of its figures are computed from the data the maintenance is supposed to be correcting.
 
@@ -514,15 +522,42 @@ Row actions — download, rename, move, delete — appear as quiet ghost icon
 buttons when the pointer is over the row, and are permanently present but
 recessive on touch. Delete only takes its danger colour on hover.
 
-Above the table, a toolbar: on the left a secondary "New folder" button, on the
-right a text field labelled "Filter in this folder" that narrows the visible rows
-as it is typed. This filters the current folder only. Do not design it as a
-global search, do not add scopes, do not add recent searches, do not add a
-command palette.
+*Four joined them on 2026-07-28* (`DESIGN.md` §4.7, §4.8), and one of them is not
+like the others. **Star** is *state*, not an action waiting to be found, so a
+starred row keeps its star lit rather than revealing it on hover — and the star
+appears beside the name as well, because the Starred lens needs a reason to be
+visible on a row in a mixed list. **Preview** shows only for a file the app can
+render inline (Screen 20). **Earlier versions** shows only when there are some — a
+menu item that opens an empty dialog is how a feature stops being trusted — and a
+file with history carries a small "v3" badge beside its name. **Copy** shows for
+everything.
+
+And **download appears on a folder row too**, with the same icon: a folder comes
+back as one archive (`DESIGN.md` §4.7), and from the member's side that is the same
+act rather than an export. The **name itself is now a control**: clicking a folder
+opens it, clicking a file the app can render previews it, and clicking anything
+else downloads it. Downloading is what you do with a file you want on your own
+disk, which is not always the question being asked.
+
+Above the table, a toolbar: on the left a secondary "New folder" button — joined
+2026-07-28 by "Upload a folder", since not everyone drags — and on the right a text
+field labelled "Filter in this folder" that narrows the visible rows as it is
+typed. This filters the current folder only. Do not design it as a global search,
+do not add scopes, do not add recent searches, do not add a command palette.
+
+*That instruction stands, and it is the reason for the one thing beside the field.*
+The filter deliberately looks at one folder, and the moment it comes up empty is
+exactly the moment somebody wants to look everywhere — so a ghost "Search
+everywhere" sits next to it and goes to **Screen 19**, which is where the scopes
+and the date ranges live. The way out sits next to the thing that fell short; it
+does not turn this field into that screen.
 
 A checkbox at the head of each row allows selection. When anything is selected, a
 bar replaces the toolbar stating how many items are chosen and offering move and
-delete. There is no bulk download — do not add one.
+delete. *There is still no bulk download of a **selection**, and that is unchanged:*
+what shipped on 2026-07-28 is downloading a **folder**, which has a name to give the
+archive and a shape to put inside it. An arbitrary set of ticked rows has neither,
+so the answer would have to be invented rather than derived.
 
 Below 768px the table becomes stacked cards: icon and name on the first line,
 size and date in 12px muted text beneath, an overflow control on the right
@@ -633,16 +668,48 @@ gets a row with its name, size, a 4px progress bar and one of these conditions:
               silence — the server is finishing this off and the window can be
               closed safely
   finished    a success mark
-  failed      danger tint, one plain sentence of cause, and a retry
+  failed      danger tint, one plain sentence of cause, and a retry — plus, since
+              2026-07-28, a **Remove** beside it. Retry alone is half an answer:
+              somebody who has decided not to try again needs a way to say so, and
+              dismissing the whole tray would take the rows still working with it.
+  name-taken  the odd one out, and deliberately so: it is a **question**, not a
+              failure (added 2026-07-28, `DESIGN.md` §4.6, §4.7). The row says
+              something of that name is there and offers **two** answers, because
+              they are different intentions rather than a choice and its
+              confirmation: **Replace** — this is a newer version of that, and the
+              previous contents stay attached to the file as an earlier version —
+              and **Keep both** — this is a different file that happens to share a
+              name, so a number is added to this one's. Say what each does in the
+              row itself rather than behind a dialog; neither is destructive, which
+              is exactly why both can be one click. A **folder** in the way gets
+              the sentence and neither button.
+
+Also design the batch controls in the tray's head (added 2026-07-28): Pause all,
+Resume all, Cancel all, Retry all failed. The per-row buttons were always there
+and these were not, so a folder of two hundred photos could be paused only two
+hundred times. Each appears **only when it would do something** — a Pause all that
+pauses nothing is worse than no button, because it teaches a member that the
+tray's controls are decorative.
+
+And a folder drop. Dropping or choosing a whole folder creates the tree as it goes
+(`DESIGN.md` §4.7), so a row's name is its **path** rather than its bare name — in
+a tray of forty photos called IMG_0431.jpg the folder is the only thing telling
+them apart. The dropzone says both things it accepts, and there is a separate
+"Upload a folder" beside "New folder" in Screen 5's toolbar, because not everyone
+drags.
 
 Also design the refusal. When a file would take a member past their allowance it
 is turned away before a single byte uploads, with a row stating the arithmetic
 plainly — this file needs 4.2 GB and 1.1 GB remains. Explained and graceful.
 Never silent, never scolding.
 
+Neither a refusal nor an unanswered question counts toward the header's "3 of 5
+files" — the count would never reach its total.
+
 FRAMES  drop target at rest · mid-drag · the tray with every condition visible at
-once · the tray collapsed · the over-allowance refusal · the mobile bottom sheet.
-Light and dark.
+once · a name-taken row for a file and for a folder · the batch controls with only
+some of them applicable · a folder upload showing paths · the tray collapsed · the
+over-allowance refusal · the mobile bottom sheet. Light and dark.
 ```
 
 ---
@@ -723,11 +790,22 @@ Move — a compact folder tree inside the dialog body with expandable branches a
   the current location marked as such. The primary action stays disabled until
   somewhere different is chosen. Primary: "Move here".
 
-Delete — the only dangerous one, and it is permanent. There is no trash to
-  recover from, so this dialog carries the entire weight of that. A danger-tinted
-  icon, the exact name of the item, a plain statement that it cannot be undone,
-  and for a folder, how many things go with it. Primary in the danger colour:
-  "Delete permanently".
+Delete — still the dangerous-looking one, and still the confirmation for an act
+  with a consequence, but **what it says had to change on 2026-07-28** and the
+  paragraph that stood here is kept below because the correction is the point.
+  It read: *"it is permanent. There is no trash to recover from, so this dialog
+  carries the entire weight of that... Primary in the danger colour: 'Delete
+  permanently'."* Screen 17 shipped, and from that moment those sentences were
+  describing a product PineVault no longer was — the note at the top of this file
+  said "Screen 7's delete dialog keeps its wording", and keeping it left the app
+  warning about a consequence it no longer had. A dialog that overstates what it
+  is about to do teaches a member to distrust every other warning in the app.
+
+  So: a danger-tinted icon still, the exact name still, and for a folder how many
+  things go with it — but the statement is what actually happens. It moves to the
+  trash, it can be restored, and it keeps using the allowance until the trash is
+  emptied. Primary: **"Move to trash"**. The genuinely irreversible version of
+  this dialog lives on Screen 17, where the member can see what is about to go.
 
 Each needs a mid-action state on its primary button and a place inside the body
 where an error can appear.
@@ -1703,4 +1781,163 @@ FRAMES  the full screen with maintenance healthy · with maintenance never run �
 a single setting card in detail, at default and changed and mid-error · the
 rotation banner · the recovery-file card in both states · the drill card never-run
 and passed, plus its confirmation. Light and dark.
+```
+
+---
+
+# SCREEN 19 — Search and the lenses
+
+```
+CONTEXT, TONE, UNIVERSAL RULES  as Screen 12.
+TOKENS  DESIGN.md §6.2 (design system v2).
+
+── THE SCREEN ──────────────────────────────────────────────────────────
+
+Design the one screen that looks at a member's whole tree rather than one folder
+(DESIGN.md §4.8). Every member has one; there is no admin view of anyone else's.
+
+The file browser could only ever show a single folder, filtered by name within it.
+So a household a year into using the vault had no way to answer "where did I put
+that", and no way at all to see what was filling an allowance. This screen is both
+of those questions.
+
+One page, four views, switched by a <SegmentedControl> in the page header: Search,
+Recent, Starred, Large files. They are one thing rather than four, because each is
+the same query with different defaults — and two screens would mean two
+definitions of "recent" that drift apart.
+
+In Search, a card of filters: name contains, kind (files/folders/both), size as
+named bands rather than two byte fields, space, changed-after and changed-before.
+Bands because "bigger than 100 MB" is the question somebody actually has, and
+"minBytes = 104857600" is the same question written so nobody types it right. A
+Clear appears in the card's head only once something is set.
+
+Until a filter is set, the results card is an empty state that says what can be
+searched — not a list of everything, which is what Recent already is.
+
+Each result row carries the type icon, the name, a star if it is starred, and
+underneath: **the folder path**, the size, the date. The path is the load-bearing
+part. Without it two results called IMG_0431.jpg are indistinguishable and the
+screen is useless; with it a member can tell which one they meant. At the top
+level of a space, say "Top level" rather than leaving it blank.
+
+Actions per row, and they are about getting somewhere rather than doing something:
+Preview when the app can render it, Download, and Show — which opens the browser
+at the folder the file lives in, in the right space. A folder result gets one
+action, Open.
+
+Say how many matched, and be honest when the page is capped: "Showing 100 of 214",
+never "100 items". Rows, not the file table — a result has a path and the table's
+columns have nowhere to put one.
+
+Starred, when nothing is starred, is not an error and not the same empty state as
+a search that missed: it says how starring works, because a member arriving from
+the sidebar has not tried and failed, they have not started.
+
+FRAMES  Search with no filters set · Search with results including two same-named
+files in different folders · Recent · Starred empty · Large files · loading as
+skeleton rows · a failed search. Light and dark.
+```
+
+---
+
+# SCREEN 20 — Preview
+
+```
+CONTEXT, TONE, UNIVERSAL RULES  as Screen 12.
+TOKENS  DESIGN.md §6.2 (design system v2).
+
+── THE SCREEN ──────────────────────────────────────────────────────────
+
+Design opening a file without downloading it (DESIGN.md §4.8).
+
+Full-window, not the Screen 7 dialog. That shell caps at 480px for good reasons
+and none of them apply to a photo. A bar across the top: the name, the size and
+date under it, a secondary Download, and a close. The file itself fills the rest.
+
+Four kinds: images, PDF, plain text, markdown. Nothing else — and the ones left
+out are left out on purpose. Say so in the frame notes: an SVG can carry a script,
+so rendering one from the API's own origin would hand a member's file the session
+cookie. It downloads instead.
+
+Two states that are not errors and must not look like them:
+
+  · **too large** — a preview pulls the whole file back out of Google and
+    decrypts it, so past a size the admin sets, clicking offers the download
+    instead. Say the size, so the sentence explains itself.
+  · **a kind we don't render** — the same shape of answer. One line, and a
+    primary "Download instead".
+
+Loading is worth designing rather than hiding. The bytes are coming from Google
+and being decrypted, which is genuinely slow (DESIGN.md §5, honest about being
+cloud-backed): a skeleton the shape of the content, and one line saying the file
+is being fetched from the vault.
+
+Stepping matters. Left and right arrows, and arrow keys, move to the previous and
+next previewable file *in the folder as it is currently sorted* — skipping the
+ones that cannot be previewed, because a chevron that opens a "can't show this"
+panel is worse than no chevron. Hide each arrow when there is nothing that way.
+
+Escape closes. Focus starts on the close button, so a keyboard user is never
+stranded inside an image.
+
+FRAMES  an image · a PDF · markdown · plain text · loading · too large · a kind
+that can't be shown · first and last file in a folder (one arrow each). Light and
+dark.
+```
+
+---
+
+# SCREEN 21 — Your account
+
+```
+CONTEXT, TONE, UNIVERSAL RULES  as Screen 12.
+TOKENS  DESIGN.md §6.2 (design system v2).
+
+── THE SCREEN ──────────────────────────────────────────────────────────
+
+Design the screen a member reaches from "Your account" in the sidebar identity
+menu (DESIGN.md §4.9). It is the only screen in the app that is entirely about the
+person looking at it.
+
+Until this existed a member could change nothing about themselves. A new password
+meant asking the admin to *reset* it — which issues a fresh invite link and ends
+every session they had, an enormous answer to a small request. A display name
+could not be changed at all. And nobody could see where they were signed in.
+
+Three cards, each with its own Save. Independent things, and one button over all
+of them would make renaming yourself feel like the same act as changing a
+password — the same argument Screen 18 makes for per-setting saves.
+
+**Who you are.** Display name, editable, with a line saying it doesn't change how
+you sign in. Email, shown and disabled — and the disabled state carries a reason
+rather than being silently grey: it is your sign-in identity, and changing it needs
+a verification email this app cannot send. Save is disabled until the name differs.
+
+**Password.** Current, new, new again, with the strength meter from Screen 3 under
+the new one. Before the button, say the consequence plainly: changing it signs you
+out everywhere else, in case somebody else knew the old one. That is reassurance,
+not a warning.
+
+**Where you're signed in.** One row per session: the device said the way a person
+would recognise it ("Chrome on Windows"), the address, when it started and when it
+expires. The one you are using carries a "This device" pill and no sign-out button
+— offering it would be offering to log you out of the screen you are on. Every
+other row gets a ghost "Sign out". The card's head carries "Sign out everywhere
+else", and only when there is somewhere else.
+
+Never show a session token, or anything that could be one. A list of sessions must
+not be a list of ways to become them.
+
+Signing out everywhere else confirms, and says how many places it affects — but
+**not** in the danger-tinted dialog: nothing is destroyed, and the remedy is to
+sign in again (DESIGN.md §5, "a confirmation should be proportionate").
+
+Close with the sentence that makes the card actionable rather than merely
+informative: if you see somewhere you don't recognise, sign it out and change your
+password.
+
+FRAMES  the full screen · sessions loading as skeleton rows · one session only
+(no "everywhere else" button) · several including an unfamiliar one · the
+confirmation · a rejected current password. Light and dark.
 ```

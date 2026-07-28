@@ -132,6 +132,56 @@
   background: var(--danger-tint);
 }
 
+/* A starred row's star stays lit rather than only appearing on hover — it is state, not an action waiting
+   to be found (DESIGN.md §4.8). */
+.pv-file-table__action--active {
+  color: var(--warning);
+}
+
+/* The name is a button now, because clicking a file should open it: a folder navigates, a previewable file
+   opens the preview, and anything else downloads (DESIGN.md §4.8). Styled to look like the text it
+   replaced — the affordance is the row, not a link decoration on every name. */
+.pv-file-table__open {
+  border: none;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pv-file-table__open:hover {
+  text-decoration: underline;
+}
+
+.pv-file-table__open:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
+.pv-file-table__star {
+  display: inline-flex;
+  color: var(--warning);
+  flex-shrink: 0;
+}
+
+/* "v3" beside a name that has two earlier versions — small, numeric, and the only place --text-2xs is
+   allowed (DESIGN.md §6.2: numeric badges only, never prose). */
+.pv-file-table__versions {
+  flex-shrink: 0;
+  padding: 0 var(--space-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
 input[type='checkbox'] {
   width: 16px;
   height: 16px;

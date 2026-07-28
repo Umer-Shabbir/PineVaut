@@ -10,12 +10,15 @@ import { z } from 'zod';
 import { requireSession } from '@/auth/middleware';
 import { BadRequestError } from '@/lib/errors';
 import * as nodesService from '@/services/nodes';
+import * as searchService from '@/services/nodeSearch';
+import { copyNode } from '@/services/nodeCopy';
+import { discardFailedUpload } from '@/services/upload';
 import type { NodeRow } from '@/services/nodes';
 
 export const nodesRouter = Router();
 nodesRouter.use(requireSession);
 
-function toDto(node: NodeRow) {
+function toDto(node: NodeRow, versionCount = 0) {
   return {
     id: node.id,
     parentId: node.parentId,
@@ -26,7 +29,22 @@ function toDto(node: NodeRow) {
     state: node.state,
     modifiedAt: node.updatedAt.toISOString(),
     mimeType: node.mimeType ?? undefined,
+    /** Null when not starred, so the frontend needs no separate boolean (DESIGN.md §4.8). */
+    starredAt: node.starredAt?.toISOString() ?? null,
+    /**
+     * How many earlier versions this file has (DESIGN.md §4.7). Carried on the listing so the row can
+     * offer "Versions" only when there is something to show — a menu item that opens an empty dialog is
+     * how a feature stops being trusted.
+     */
+    versionCount,
   };
+}
+
+/** Attaches version counts to a listing in one extra query rather than one per row. */
+async function toDtos(ownerUserId: string, rows: NodeRow[]) {
+  const files = rows.filter((n) => n.type === 'file').map((n) => n.id);
+  const counts = await nodesService.countVersionsFor(ownerUserId, files);
+  return rows.map((node) => toDto(node, counts.get(node.id) ?? 0));
 }
 
 const listQuerySchema = z.object({
@@ -46,7 +64,70 @@ nodesRouter.get('/', async (req, res, next) => {
       foldersOnly === 'true'
         ? await nodesService.listFolders(req.authUser!.id, spaceId)
         : await nodesService.listChildren(req.authUser!.id, spaceId, parentId ?? null);
-    res.json({ nodes: children.map(toDto) });
+    res.json({ nodes: await toDtos(req.authUser!.id, children) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * Search and the three lenses (DESIGN.md §4.8, `src/services/nodeSearch.ts`).
+ *
+ * **Must stay above `GET /:id`**, like `/trash` below and for the same reason.
+ *
+ * A `lens` and the individual filters are deliberately the same endpoint: a lens *is* a filter set, and
+ * two endpoints would mean two definitions of "recent" that could drift. Passing both is allowed — the
+ * lens supplies the defaults and anything explicit overrides it, which is what "recent, but only images"
+ * needs.
+ */
+const searchQuerySchema = z.object({
+  spaceId: z.uuid().optional(),
+  lens: z.enum(['recent', 'starred', 'large']).optional(),
+  name: z.string().trim().max(255).optional(),
+  type: z.enum(['file', 'folder']).optional(),
+  minBytes: z.coerce.number().int().min(0).optional(),
+  maxBytes: z.coerce.number().int().min(0).optional(),
+  modifiedAfter: z.coerce.date().optional(),
+  modifiedBefore: z.coerce.date().optional(),
+  starred: z.enum(['true', 'false']).optional(),
+  sort: z.enum(['name', 'modified', 'size', 'starred']).optional(),
+  direction: z.enum(['asc', 'desc']).optional(),
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+  offset: z.coerce.number().int().min(0).optional(),
+});
+
+nodesRouter.get('/search', async (req, res, next) => {
+  try {
+    const q = searchQuerySchema.parse(req.query);
+    const base = q.lens ? searchService.lensQuery(q.lens, q.spaceId) : {};
+
+    const results = await searchService.searchNodes(req.authUser!.id, {
+      ...base,
+      spaceId: q.spaceId ?? base.spaceId,
+      name: q.name || undefined,
+      type: q.type ?? base.type,
+      minBytes: q.minBytes,
+      maxBytes: q.maxBytes,
+      modifiedAfter: q.modifiedAfter,
+      modifiedBefore: q.modifiedBefore,
+      starred: q.starred === 'true' ? true : base.starred,
+      sort: q.sort ?? base.sort,
+      direction: q.direction ?? base.direction,
+      limit: q.limit,
+      offset: q.offset,
+    });
+
+    const counts = await nodesService.countVersionsFor(
+      req.authUser!.id,
+      results.hits.filter((h) => h.node.type === 'file').map((h) => h.node.id),
+    );
+    res.json({
+      total: results.total,
+      results: results.hits.map((hit) => ({
+        ...toDto(hit.node, counts.get(hit.node.id) ?? 0),
+        path: hit.path,
+      })),
+    });
   } catch (err) {
     next(err);
   }
@@ -85,13 +166,136 @@ nodesRouter.post('/trash/empty', async (req, res, next) => {
   }
 });
 
+/**
+ * Resolves a relative folder path, creating what doesn't exist — what a **folder upload** needs
+ * (DESIGN.md §4.7). Above `GET /:id` and `POST /` alike so the literal path segment wins.
+ */
+const folderPathSchema = z.object({
+  spaceId: z.uuid(),
+  parentId: z.uuid().nullable(),
+  path: z.array(z.string().trim().min(1).max(255)).min(1).max(32),
+});
+
+nodesRouter.post('/folder-path', async (req, res, next) => {
+  try {
+    const body = folderPathSchema.parse(req.body);
+    const node = await nodesService.ensureFolderPath(
+      req.authUser!.id,
+      body.spaceId,
+      body.parentId,
+      body.path,
+    );
+    // `null` is unreachable for a non-empty path, which the schema requires; narrowed rather than
+    // asserted so a future caller passing `[]` gets an answer instead of a crash.
+    res.json({ node: node ? toDto(node) : null });
+  } catch (err) {
+    next(err);
+  }
+});
+
 const idParamSchema = z.object({ id: z.uuid() });
 
 nodesRouter.get('/:id', async (req, res, next) => {
   try {
     const { id } = idParamSchema.parse(req.params);
     const node = await nodesService.getOwnedNode(req.authUser!.id, id);
+    const counts = await nodesService.countVersionsFor(req.authUser!.id, node.type === 'file' ? [id] : []);
+    res.json({ node: toDto(node, counts.get(id) ?? 0) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ── Versions (DESIGN.md §4.7) ───────────────────────────────────────────────
+
+nodesRouter.get('/:id/versions', async (req, res, next) => {
+  try {
+    const { id } = idParamSchema.parse(req.params);
+    const versions = await nodesService.listVersions(req.authUser!.id, id);
+    res.json({
+      versions: versions.map((version) => ({
+        id: version.id,
+        sizeBytes: version.sizeBytes,
+        mimeType: version.mimeType ?? undefined,
+        /** When this content was uploaded — what the member recognises it by. */
+        createdAt: version.createdAt.toISOString(),
+        /** When it stopped being the current contents. */
+        supersededAt: version.updatedAt.toISOString(),
+      })),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const versionParamsSchema = z.object({ id: z.uuid(), versionId: z.uuid() });
+
+nodesRouter.post('/:id/versions/:versionId/restore', async (req, res, next) => {
+  try {
+    const { id, versionId } = versionParamsSchema.parse(req.params);
+    const node = await nodesService.restoreVersion(req.authUser!.id, id, versionId);
     res.json({ node: toDto(node) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * Copies a node (DESIGN.md §4.8). Answers `202`, not `201`: the rows exist by the time this returns but
+ * the bytes do not — a copy is a queued re-upload (`src/services/nodeCopy.ts`), so the file it names is
+ * `pending` and the member watches it finish in the activity panel exactly as they would an upload.
+ */
+const copySchema = z.object({
+  targetSpaceId: z.uuid().optional(),
+  targetParentId: z.uuid().nullable().optional(),
+});
+
+nodesRouter.post('/:id/copy', async (req, res, next) => {
+  try {
+    const { id } = idParamSchema.parse(req.params);
+    const body = copySchema.parse(req.body);
+    const source = await nodesService.getOwnedNode(req.authUser!.id, id);
+
+    // Omitting both means "duplicate it where it is", which is the common case and the one that would be
+    // most annoying to have to spell out.
+    const outcome = await copyNode(
+      req.authUser!.id,
+      id,
+      body.targetSpaceId ?? source.spaceId,
+      body.targetParentId !== undefined ? body.targetParentId : source.parentId,
+    );
+    res.status(202).json({ node: toDto(outcome.node), files: outcome.files, skipped: outcome.skipped });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const starSchema = z.object({ starred: z.boolean() });
+
+nodesRouter.post('/:id/star', async (req, res, next) => {
+  try {
+    const { id } = idParamSchema.parse(req.params);
+    const { starred } = starSchema.parse(req.body);
+    const node = await nodesService.setStarred(req.authUser!.id, id, starred);
+    res.json({ node: toDto(node) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * Drops a node left behind by a failed upload (`src/services/upload.ts`).
+ *
+ * Distinct from `DELETE /:id`, which trashes: an `error` node is a record that something didn't happen
+ * rather than something the member has, so it is removed outright and never appears in the trash for them
+ * to delete a second time. Refuses anything that isn't a failed file, so it can't be used as a way past
+ * the trash for a real one.
+ */
+nodesRouter.post('/:id/discard', async (req, res, next) => {
+  try {
+    const { id } = idParamSchema.parse(req.params);
+    await discardFailedUpload(req.authUser!.id, id);
+    res.status(204).end();
   } catch (err) {
     next(err);
   }

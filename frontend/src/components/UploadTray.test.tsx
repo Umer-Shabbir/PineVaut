@@ -46,6 +46,11 @@ function renderTray(items: UploadItem[], collapsed = false) {
     onCancel: vi.fn(),
     onRetry: vi.fn(),
     onReplace: vi.fn(),
+    onKeepBoth: vi.fn(),
+    onPauseAll: vi.fn(),
+    onResumeAll: vi.fn(),
+    onCancelAll: vi.fn(),
+    onRetryAllFailed: vi.fn(),
   };
   const result = render(<UploadTray items={items} collapsed={collapsed} {...handlers} />);
   return { ...handlers, ...result };
@@ -123,31 +128,43 @@ describe('a refused upload', () => {
 });
 
 /**
- * The name clash is a *question*, not a failure (DESIGN.md §4.6). Uploading a new version of a file
+ * The name clash is a *question*, not a failure (DESIGN.md §4.6, §4.7). Uploading a new version of a file
  * used to mean deleting the old one first; Replace makes it one act, and the row has to say what
  * happens to what is already there — an undo the member can't see isn't one they'll trust.
+ *
+ * There are **two** answers now, and they are different intentions rather than a choice and its
+ * confirmation: Replace means "a newer version of that", Keep both means "a different file that happens to
+ * share a name". Offering only the first left the second reachable only by renaming the file on disk.
  */
 describe('a name that is already taken', () => {
-  it('offers Replace and says the old file goes to the trash', () => {
-    const { onReplace } = renderTray([
+  it('offers both answers and says what each one does', () => {
+    const { onReplace, onKeepBoth } = renderTray([
       item({ id: 'a', name: 'budget.xlsx', status: 'name-taken', existingIsFile: true }),
     ]);
 
     const text = rowTextFor('budget.xlsx');
     expect(text).toContain('already has this name');
-    // The consequence, in the row itself rather than behind a confirmation dialog.
-    expect(text).toMatch(/moves to your trash/);
+    // The consequences, in the row itself rather than behind a confirmation dialog. *This assertion used to
+    // read `moves to your trash`, which was Replace's behaviour before versions existed* (DESIGN.md §4.7):
+    // the previous contents now stay attached to the file, and the sentence had to change with them.
+    expect(text).toMatch(/keeps the old one as an earlier version/);
+    expect(text).toMatch(/adds a number to this one/);
 
     fireEvent.click(screen.getByRole('button', { name: 'Replace' }));
     expect(onReplace).toHaveBeenCalledWith('a');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Keep both' }));
+    expect(onKeepBoth).toHaveBeenCalledWith('a');
   });
 
-  it('offers no Replace when a folder is in the way', () => {
+  it('offers neither answer when a folder is in the way', () => {
     renderTray([item({ id: 'a', name: 'budget.xlsx', status: 'name-taken', existingIsFile: false })]);
 
-    // Replacing a folder with a file would trash everything inside it to make room for one file. The
-    // server refuses it outright; the tray must not appear to offer it either.
+    // Replacing a folder with a file would trash everything inside it to make room for one file, and keeping
+    // both would put a file and a folder of one name in one place. The server refuses both, so the tray must
+    // not appear to offer either.
     expect(screen.queryByRole('button', { name: 'Replace' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Keep both' })).toBeNull();
     expect(rowTextFor('budget.xlsx')).toContain('Rename the file');
   });
 
@@ -164,6 +181,76 @@ describe('a name that is already taken', () => {
   });
 });
 
+/**
+ * The batch controls (DESIGN.md §4.7).
+ *
+ * Worth testing for one property above the others: **a control is only offered when it would do something.**
+ * The per-row buttons were always there and these were not, so a folder of two hundred files could be paused
+ * only two hundred times — but a "Pause all" that pauses nothing is worse than no button, because it teaches
+ * a member that the tray's controls are decorative.
+ */
+describe('the batch controls', () => {
+  it('offers pause and cancel while something is moving, and not retry', () => {
+    const { onPauseAll, onCancelAll } = renderTray([
+      item({ id: 'a', name: 'one.bin', status: 'uploading', progress: 40 }),
+      item({ id: 'b', name: 'two.bin', status: 'waiting' }),
+    ]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Pause all' }));
+    expect(onPauseAll).toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel all' }));
+    expect(onCancelAll).toHaveBeenCalled();
+
+    expect(screen.queryByRole('button', { name: 'Resume all' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retry all failed' })).toBeNull();
+  });
+
+  it('offers resume only when something is paused', () => {
+    const { onResumeAll } = renderTray([item({ id: 'a', name: 'one.bin', status: 'paused', progress: 40 })]);
+
+    expect(screen.queryByRole('button', { name: 'Pause all' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Resume all' }));
+    expect(onResumeAll).toHaveBeenCalled();
+  });
+
+  it('offers retry only when something failed, and nothing else once everything is done', () => {
+    const { onRetryAllFailed } = renderTray([
+      item({ id: 'a', name: 'one.bin', status: 'failed', errorMessage: 'Something went wrong.' }),
+      item({ id: 'b', name: 'two.bin', status: 'finished' }),
+    ]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry all failed' }));
+    expect(onRetryAllFailed).toHaveBeenCalled();
+    // A finished transfer cannot be paused or cancelled, so neither is offered.
+    expect(screen.queryByRole('button', { name: 'Pause all' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Cancel all' })).toBeNull();
+  });
+
+  it('offers nothing at all when every row is settled', () => {
+    renderTray([item({ id: 'a', name: 'one.bin', status: 'finished' })]);
+
+    for (const label of ['Pause all', 'Resume all', 'Cancel all', 'Retry all failed']) {
+      expect(screen.queryByRole('button', { name: label })).toBeNull();
+    }
+  });
+});
+
+describe('a failed upload', () => {
+  it('offers a way to give up as well as a way to try again', () => {
+    // Retry alone is half an answer: a member who has decided not to try again needs a way to say so, and
+    // dismissing the whole tray would take the rows still working with it.
+    const { onRetry, onCancel } = renderTray([
+      item({ id: 'a', name: 'flaky.bin', status: 'failed', errorMessage: 'The connection stopped.' }),
+    ]);
+
+    expect(rowTextFor('flaky.bin')).toContain('The connection stopped.');
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(onRetry).toHaveBeenCalledWith('a');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    expect(onCancel).toHaveBeenCalledWith('a');
+  });
+});
+
 describe('the rest of the tray', () => {
   it('shows nothing at all when there is nothing to report', () => {
     const { container } = render(
@@ -177,6 +264,11 @@ describe('the rest of the tray', () => {
         onCancel={vi.fn()}
         onRetry={vi.fn()}
         onReplace={vi.fn()}
+        onKeepBoth={vi.fn()}
+        onPauseAll={vi.fn()}
+        onResumeAll={vi.fn()}
+        onCancelAll={vi.fn()}
+        onRetryAllFailed={vi.fn()}
       />,
     );
 
