@@ -157,12 +157,8 @@ export function ensureFolderPath(
     .then((res) => res.node);
 }
 
-/**
- * Drops a node left behind by a failed upload.
- *
- * Distinct from {@link deleteNode}, which trashes: a failed upload is a record that something didn't
- * happen rather than something the member has, so it goes without a stop in the Trash.
+/*
+ * `discardFailedUpload` was here until 2026-07-29. It dropped the node a failed upload left behind, and a
+ * failed upload leaves none: nothing about a file the vault does not have is kept (ARCHITECTURE.md §3
+ * "Write"), so the route it called is gone too.
  */
-export function discardFailedUpload(id: string): Promise<void> {
-  return api.post(`/nodes/${id}/discard`);
-}

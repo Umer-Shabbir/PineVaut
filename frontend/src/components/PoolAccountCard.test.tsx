@@ -122,6 +122,10 @@ describe('what a card may never show', () => {
 
     const bar = screen.getByRole('progressbar', { name: /Storage used on rin@example.com/ });
     expect(bar.getAttribute('aria-valuenow')).toBe('95');
-    expect(screen.getByText(/95.0 GB used/)).toBeTruthy();
+    // `GiB`, not `GB`, and the change is the point rather than an incidental rename (DESIGN.md §4.10).
+    // `GIB` in this file is `1024 ** 3`, and `lib/format.ts` used to divide by 1024 and then label the result
+    // `GB` — a binary figure wearing a decimal label, off by 7.4% from what those letters mean. A member who
+    // prefers decimal now gets a real decimal figure; the default says what PineVault actually measures in.
+    expect(screen.getByText(/95.0 GiB used/)).toBeTruthy();
   });
 });

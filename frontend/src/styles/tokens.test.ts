@@ -47,10 +47,16 @@ function readBlock(selector: string): Record<string, string> {
 }
 
 const lightBlock = readBlock(':root {');
-const darkBlock = readBlock(":root[data-theme='dark']");
+const darkBlock = readBlock(":root[data-theme='dark'] {");
+// The two higher-contrast palettes (DESIGN.md §4.10). Each overrides rather than restating, so each is
+// layered on the palette it modifies — which is also how the browser resolves them.
+const lightContrastBlock = readBlock(":root[data-contrast='high']");
+const darkContrastBlock = readBlock(":root[data-theme='dark'][data-contrast='high']");
 // Dark overrides light rather than restating it, which is why it is layered on here too.
 const light = lightBlock;
 const dark = { ...lightBlock, ...darkBlock };
+const lightContrast = { ...lightBlock, ...lightContrastBlock };
+const darkContrast = { ...lightBlock, ...darkBlock, ...darkContrastBlock };
 
 function srgbToLinear(channel: number): number {
   const s = channel / 255;
@@ -127,6 +133,10 @@ const PAIRS: Pair[] = [
 describe.each([
   ['light', light],
   ['dark', dark],
+  // The higher-contrast palettes are held to the same floor rather than a lower one. They exist to exceed
+  // AA, so failing it would be the one outcome that makes the feature worse than not having it.
+  ['light high-contrast', lightContrast],
+  ['dark high-contrast', darkContrast],
 ])('%s theme meets WCAG AA (DESIGN.md §6.6)', (_mode, tokens) => {
   it.each(PAIRS)('--%s on --%s is at least %s:1 — %s', (fg, bg, min, what) => {
     const fgValue = tokens[fg];
@@ -153,6 +163,47 @@ describe('the token system stays internally consistent', () => {
     // DESIGN.md §6.2: light is the default for everyone; dark is reached by the toggle, which
     // writes data-theme (src/lib/theme.ts). A media query here would silently override that.
     expect(declarations).not.toContain('prefers-color-scheme');
+  });
+
+  it('carries no prefers-contrast block either, so higher contrast stays a stored choice', () => {
+    // Same rule as the theme, one attribute along (DESIGN.md §4.10). `system` resolves the query in
+    // src/lib/theme.ts, which is what lets `never` mean never — a media block here would keep winning and
+    // that half of the override would silently do nothing.
+    expect(declarations).not.toContain('prefers-contrast');
+  });
+
+  it('hands reduced motion to the member as soon as data-motion exists', () => {
+    // The baseline media query has to be scoped, or "never reduce motion" cannot be honoured on a device
+    // that asks for reduce. This asserts the `:not()` rather than the comment about it.
+    expect(declarations).toContain(':root:not([data-motion])');
+    expect(declarations).toContain(":root[data-motion='reduced']");
+  });
+
+  it.each([
+    ['light', lightBlock, lightContrast],
+    ['dark', dark, darkContrast],
+  ])('makes %s genuinely higher contrast rather than merely different', (_mode, baseTokens, contrastTokens) => {
+    // The claim the mode makes, as a test. A "higher contrast" palette that shuffled greys around would pass
+    // every AA assertion above and still be a lie to the member who switched it on.
+    const watched: [string, string][] = [
+      ['text', 'surface'],
+      ['text-secondary', 'surface'],
+      ['text-muted', 'surface'],
+      ['text-muted', 'sunken'],
+      ['accent', 'surface'],
+      ['border-strong', 'surface'],
+      // Decorative by 1.4.11's reckoning and still the thing that goes first at this end of the scale: a
+      // table whose row rules cannot be seen is what somebody turning this on is complaining about.
+      ['border', 'surface'],
+    ];
+    for (const [fg, bg] of watched) {
+      const before = contrast(baseTokens[fg], baseTokens[bg]);
+      const after = contrast(contrastTokens[fg], contrastTokens[bg]);
+      expect(
+        after,
+        `--${fg} on --${bg} is ${after.toFixed(2)}:1 in high contrast, which is not more than ${before.toFixed(2)}:1`,
+      ).toBeGreaterThan(before);
+    }
   });
 
   it('overrides every colour token in dark mode, so none leaks from the light palette', () => {

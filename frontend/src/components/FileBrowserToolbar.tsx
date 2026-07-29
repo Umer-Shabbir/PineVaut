@@ -1,5 +1,7 @@
 import { Button } from '@/components/Button';
+import { SegmentedControl } from '@/components/SegmentedControl';
 import type { SortDirection, SortField } from '@/types/files';
+import type { ViewPreference } from '@/types/preferences';
 import './FileBrowserToolbar.css';
 
 interface FileBrowserToolbarProps {
@@ -13,6 +15,16 @@ interface FileBrowserToolbarProps {
   sortField: SortField;
   sortDirection: SortDirection;
   onMobileSortChange: (field: SortField, direction: SortDirection) => void;
+  /**
+   * Which layout this folder is showing (DESIGN.md §4.10).
+   *
+   * The preference sets what a folder *opens* as; this switches what is on screen now, and deliberately does
+   * not write the preference back — otherwise a member who glanced at the grid once would find every folder
+   * opening that way from then on. "How I want it to start" and "how I want it right now" are different
+   * questions, and the Preferences screen is where the first one is answered.
+   */
+  view: ViewPreference;
+  onViewChange: (view: ViewPreference) => void;
   selectedCount: number;
   onClearSelection: () => void;
   onBulkMove: () => void;
@@ -37,6 +49,8 @@ export function FileBrowserToolbar({
   sortField,
   sortDirection,
   onMobileSortChange,
+  view,
+  onViewChange,
   selectedCount,
   onClearSelection,
   onBulkMove,
@@ -71,7 +85,7 @@ export function FileBrowserToolbar({
   }
 
   return (
-    <div className="pv-toolbar">
+    <div className={`pv-toolbar${view === 'grid' ? ' pv-toolbar--grid' : ''}`}>
       <div className="pv-toolbar__left">
         <Button variant="secondary" size="sm" onClick={onNewFolder}>
           New folder
@@ -82,6 +96,22 @@ export function FileBrowserToolbar({
       </div>
 
       <div className="pv-toolbar__right">
+        {/* A SegmentedControl rather than a pair of icon buttons: two mutually exclusive views of the same
+            content, both worth seeing even when unselected, which is exactly what §6.4 defines it for. It
+            carries words rather than icons because a grid glyph and a list glyph are the pair people most
+            often read the wrong way round. */}
+        <div className="pv-toolbar__view">
+          <SegmentedControl
+            label="Layout"
+            value={view}
+            segments={[
+              { value: 'table', label: 'Table' },
+              { value: 'grid', label: 'Grid' },
+            ]}
+            onChange={onViewChange}
+          />
+        </div>
+
         <select
           className="pv-toolbar__sort"
           aria-label="Sort files"

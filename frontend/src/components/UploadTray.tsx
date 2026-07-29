@@ -51,7 +51,7 @@ function batchControls(items: UploadItem[]) {
   return {
     canPause: items.some((i) => i.status === 'uploading'),
     canResume: items.some((i) => i.status === 'paused'),
-    canRetry: items.some((i) => i.status === 'failed'),
+    canRetry: items.some((i) => i.status === 'failed' && i.retryable !== false),
     canCancel: items.some(
       (i) => i.status === 'uploading' || i.status === 'paused' || i.status === 'waiting' || i.status === 'queued',
     ),
@@ -219,16 +219,23 @@ function TrayRow({
         <div className="pv-tray-row__failed">
           <p className="pv-tray-row__note pv-tray-row__note--danger">{item.errorMessage ?? 'This upload failed.'}</p>
           <span className="pv-tray-row__choices">
-            <button type="button" className="pv-tray-row__retry" onClick={() => onRetry(item.id)}>
-              Retry
-            </button>
+            {/* Only when this browser still has the bytes to send. A row put back after a reload, whose file
+                had already reached the server in full, cannot be retried from here — and a Retry that did
+                nothing would teach a member that the controls are decorative (Screens.md Screen 6). */}
+            {item.retryable !== false && (
+              <button type="button" className="pv-tray-row__retry" onClick={() => onRetry(item.id)}>
+                Retry
+              </button>
+            )}
             {/* Retry is only half an answer: a member who has decided not to try again needs a way to say
-                so, and dismissing the whole tray would take the rows still working with it. This also
-                clears the `error` row the server left behind so the name is free again (DESIGN.md §4.7). */}
+                so, and dismissing the whole tray would take the rows still working with it. */}
             <button type="button" className="pv-tray-row__retry" onClick={() => onCancel(item.id)}>
               Remove
             </button>
           </span>
+          {item.retryable === false && (
+            <p className="pv-tray-row__note">Nothing was stored. Choose the file again to send it.</p>
+          )}
         </div>
       )}
     </li>

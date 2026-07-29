@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router';
 import { Sidebar } from '@/components/Sidebar';
 import type { SidebarSpacesProps } from '@/components/Sidebar';
 import { Topbar } from '@/components/Topbar';
-import { useTheme } from '@/lib/theme';
+import { useTheme } from '@/lib/preferences';
 import { signOut } from '@/api/auth';
 import type { BreadcrumbItem } from '@/types/files';
 import type { UserRole } from '@/types/session';

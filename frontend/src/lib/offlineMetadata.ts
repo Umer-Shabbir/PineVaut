@@ -23,7 +23,34 @@ const PREFIX = 'pinevault:offline:v1';
 const OWNER_KEY = `${PREFIX}:owner`;
 
 /** Fixed set, so a typo can't silently create a parallel cache that nothing ever clears. */
-export type MetadataKey = 'profile' | 'spaces' | 'nodes';
+export type MetadataKey = 'profile' | 'spaces' | 'nodes' | 'preferences';
+
+/**
+ * Whether anything may be written here at all — the member's own switch (DESIGN.md §4.10).
+ *
+ * ARCHITECTURE.md §2 goes to some length about what is cached and when it is cleared, and every word of it is
+ * about protecting the member whose file names these are. None of it was ever visible *to* that member, and
+ * "PineVault keeps a little on this device" is a reasonable thing to want to decline. Off means nothing is
+ * written; the app then reports that it cannot reach the server rather than showing a stale listing, which is
+ * the honest outcome and is what the preference's help text says.
+ *
+ * Pushed in by `lib/preferencesStore.ts` rather than read from it, because the store imports this module and
+ * the reverse would be a cycle. That is the same inversion `backend/src/routes/settings.ts` uses to keep the
+ * Drive client from importing `db` (ARCHITECTURE.md §11) — the consumer holds a variable and the owner sets
+ * it, rather than the low-level module reaching upward.
+ *
+ * Defaults to **enabled**, matching the preference's own default and what the app did before the preference
+ * existed: an upgrade must not quietly turn offline support off for everybody.
+ */
+let cachingEnabled = true;
+
+export function setMetadataCachingEnabled(enabled: boolean): void {
+  cachingEnabled = enabled;
+}
+
+export function metadataCachingEnabled(): boolean {
+  return cachingEnabled;
+}
 
 function storageKey(userId: string, key: MetadataKey, scope?: string): string {
   return scope ? `${PREFIX}:${userId}:${key}:${scope}` : `${PREFIX}:${userId}:${key}`;
@@ -43,7 +70,7 @@ function safely<T>(operation: () => T, fallback: T): T {
 }
 
 export function remember(userId: string, key: MetadataKey, value: unknown, scope?: string): void {
-  if (!userId) return;
+  if (!userId || !cachingEnabled) return;
   safely(() => window.localStorage.setItem(storageKey(userId, key, scope), JSON.stringify(value)), undefined);
 }
 

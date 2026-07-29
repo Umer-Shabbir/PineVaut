@@ -1,4 +1,14 @@
-// The "queues uploads" half of offline support (Architecture.md §2).
+// Every upload this browser has not finished with — the "queues uploads" half of offline support
+// (Architecture.md §2), and since 2026-07-29 the reason a **page reload no longer cancels an upload**.
+//
+// *It began as the offline queue alone, and the name is kept because the docs reference the path.* What
+// changed is which uploads belong here. An upload used to live entirely in React state and in one
+// `Map<string, File>` held in a ref, which meant a refresh — a mis-clicked reload, a crash, a navigation
+// away and back — destroyed the transfer and left the reservation on the server to be swept a day later.
+// The bytes were already sitting in IndexedDB for the offline case; the file simply refused to hold them
+// for any other reason. Now an entry is written for **every** unfinished upload and carries the phase it
+// is in ({@link UploadPhase}), so a reload can put the tray back and either resume the transfer, keep
+// following the server's side of it, or say plainly that it failed.
 //
 // **Why this is not Workbox Background Sync.** Architecture.md §2 said "background-sync uploads ... via
 // Workbox", and that turns out to be the wrong tool for this app's uploads, which is reconciled in that
@@ -13,17 +23,67 @@
 // and retry rules, and nothing else. That keeps the part where the bugs would live testable without a
 // browser (src/lib/indexedDbUploadStore.ts is the adapter, exercised in one).
 
-/** One upload waiting for a connection. `file` is the real thing — the bytes have to survive the wait. */
+/**
+ * Where an unfinished upload has got to, which is what decides what a reload should do with it.
+ *
+ * Four states rather than a boolean, because the three ways an upload can be unfinished need three
+ * different things done about them, and getting that wrong is worse than not persisting at all — sending
+ * a file the server already has would store it twice.
+ *
+ *   `offline`      chosen with no connection. Waits for one; {@link drain} is what sends it.
+ *   `sending`      a transfer that was actually running. A reload resumes it from the offset the server
+ *                  already has (tus keeps the upload URL, `api/upload.ts`), not from zero.
+ *   `handed-over`  the bytes are all in and the server is chunking and replicating them. A reload has
+ *                  nothing to send and only has to follow `jobId` again.
+ *   `failed`       it ended badly. Kept so a reload still says so — this product has no email, so the
+ *                  tray is the only place anybody finds out — and so Retry still has the bytes.
+ */
+export type UploadPhase = 'offline' | 'sending' | 'handed-over' | 'failed';
+
+/** One unfinished upload. `file` is the real thing — the bytes have to survive the wait. */
 export interface QueuedUpload {
   id: string;
   file: File;
   spaceId: string;
   parentId: string | null;
-  /** Which member queued it. A queue entry is never drained under a different session. */
+  /** Which member queued it. An entry is never drained or resumed under a different session. */
   ownerUserId: string;
   queuedAt: number;
   /** Failed attempts so far. Used only to give up, never to delay. */
   attempts: number;
+  phase: UploadPhase;
+  /**
+   * What the tray row is labelled — the **path** for a folder upload (`Holiday/2024/IMG_0431.jpg`), which
+   * `file.name` cannot give back, and which is the only thing telling forty photos apart (Screens.md
+   * Screen 6).
+   */
+  name: string;
+  /**
+   * The file's real length, recorded rather than read from `file.size` — which goes to zero once the bytes
+   * are given back at hand-over ({@link QueuedUpload.bytesHeld}), and a tray row reading "0 B" for a file
+   * the server is busy storing would be the view lying about the one figure it is showing.
+   */
+  sizeBytes: number;
+  /** Re-sent verbatim on a resume, because it is part of tus's fingerprint (`api/upload.ts`). */
+  onConflict: 'reject' | 'replace' | 'keepBoth';
+  /** Set at hand-over: the job whose progress the tray follows from then on. */
+  jobId?: string;
+  /** Set with `failed`: the sentence the row shows after a reload. */
+  errorMessage?: string;
+  /**
+   * Whether `file` still holds the real bytes. False once the server has them all, at which point they are
+   * replaced with an empty placeholder.
+   *
+   * This is the one place this feature spends a member's disk, and Architecture.md §2 is unusually
+   * insistent about that: an entry here is "the heaviest thing this app puts on disk: a real `File`, meaning
+   * the member's **plaintext** bytes". Holding a copy for the length of a transfer is what buys a reload
+   * that resumes instead of restarting. Holding it for the length of the *server's* work buys nothing — a
+   * resume has nothing left to send — so it is given back at hand-over, and the cost is bounded by the
+   * transfer rather than by however long the household's pool takes to replicate.
+   *
+   * Absent means true, so an entry written before this existed reads as holding its bytes, which it does.
+   */
+  bytesHeld?: boolean;
 }
 
 /** What the queue needs from storage. Implemented over IndexedDB in the browser, in memory in tests. */
@@ -77,10 +137,49 @@ export interface DrainReport {
   remaining: number;
 }
 
-/** Everything one member has waiting, oldest first — the order they chose the files in. */
+/**
+ * Fills in what an entry written before phases existed did not have.
+ *
+ * Read rather than migrated: this is one browser's own IndexedDB, so there is no schema to move and no
+ * second reader to keep in step. An entry with no phase was, by definition, one waiting for a connection —
+ * that was the only reason anything was ever written here.
+ */
+function normalise(entry: QueuedUpload): QueuedUpload {
+  return {
+    ...entry,
+    phase: entry.phase ?? 'offline',
+    name: entry.name ?? entry.file.name,
+    sizeBytes: entry.sizeBytes ?? entry.file.size,
+    onConflict: entry.onConflict ?? 'reject',
+    bytesHeld: entry.bytesHeld ?? true,
+  };
+}
+
+function forMember(entries: QueuedUpload[], ownerUserId: string): QueuedUpload[] {
+  return entries
+    .filter((entry) => entry.ownerUserId === ownerUserId)
+    .map(normalise)
+    .sort((a, b) => a.queuedAt - b.queuedAt);
+}
+
+/**
+ * Everything one member has **waiting for a connection**, oldest first — the order they chose the files in.
+ * This is {@link drain}'s source, so it is deliberately only the `offline` phase: a transfer that is
+ * already running, or whose bytes the server already holds, must not be sent a second time.
+ */
 export async function queuedFor(store: UploadQueueStore, ownerUserId: string): Promise<QueuedUpload[]> {
-  const all = await store.all();
-  return all.filter((entry) => entry.ownerUserId === ownerUserId).sort((a, b) => a.queuedAt - b.queuedAt);
+  return forMember(await store.all(), ownerUserId).filter((entry) => entry.phase === 'offline');
+}
+
+/**
+ * Everything one member has unfinished, in any phase — what a reload rebuilds the tray from.
+ *
+ * Scoped to the member for the reason {@link drain} is: a household browser can hold entries belonging to
+ * whoever was signed in before, and putting their files back in *this* session's tray would both show one
+ * member another's file names and, on resume, file the bytes in the wrong person's vault.
+ */
+export async function heldFor(store: UploadQueueStore, ownerUserId: string): Promise<QueuedUpload[]> {
+  return forMember(await store.all(), ownerUserId);
 }
 
 export interface EnqueueInput {
@@ -90,12 +189,61 @@ export interface EnqueueInput {
   parentId: string | null;
   ownerUserId: string;
   queuedAt: number;
+  /** Omitted means `offline` — the phase this store originally existed for. */
+  phase?: UploadPhase;
+  /** Omitted means the file's own name; a folder upload passes its path. */
+  name?: string;
+  onConflict?: 'reject' | 'replace' | 'keepBoth';
 }
 
 export async function enqueue(store: UploadQueueStore, input: EnqueueInput): Promise<QueuedUpload> {
-  const entry: QueuedUpload = { ...input, attempts: 0 };
+  const entry: QueuedUpload = {
+    ...input,
+    attempts: 0,
+    phase: input.phase ?? 'offline',
+    name: input.name ?? input.file.name,
+    sizeBytes: input.file.size,
+    onConflict: input.onConflict ?? 'reject',
+    bytesHeld: true,
+  };
   await store.put(entry);
   return entry;
+}
+
+/**
+ * Moves an entry to another phase, in place.
+ *
+ * A no-op when the entry has already gone, which is the ordinary race rather than an error: the member can
+ * cancel a row while the transfer it belongs to is still settling, and re-creating the entry to record
+ * that it advanced would resurrect an upload they just stopped.
+ */
+export async function mark(
+  store: UploadQueueStore,
+  id: string,
+  changes: Partial<Pick<QueuedUpload, 'phase' | 'jobId' | 'errorMessage' | 'onConflict'>>,
+): Promise<void> {
+  const existing = (await store.all()).find((entry) => entry.id === id);
+  if (!existing) return;
+  await store.put({ ...normalise(existing), ...changes });
+}
+
+/**
+ * Records that the server now has every byte, and gives the local copy back.
+ *
+ * The placeholder keeps the entry's shape — name, size and destination all still read correctly for the
+ * tray — while the bytes themselves stop occupying the member's disk. See {@link QueuedUpload.bytesHeld}.
+ */
+export async function releaseBytes(store: UploadQueueStore, id: string, jobId?: string): Promise<void> {
+  const found = (await store.all()).find((entry) => entry.id === id);
+  if (!found) return;
+  const existing = normalise(found);
+  await store.put({
+    ...existing,
+    phase: 'handed-over',
+    jobId,
+    bytesHeld: false,
+    file: new File([], existing.name, { type: existing.file.type }),
+  });
 }
 
 /** Called when the member cancels one from the tray rather than waiting for it. */

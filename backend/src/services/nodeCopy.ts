@@ -26,6 +26,7 @@ import {
   type NodeRow,
 } from '@/services/nodes';
 import { checkRoomFor } from '@/services/spaces';
+import { failUpload } from '@/services/upload';
 
 export interface CopyOutcome {
   /** The node that was created — a folder, or a `pending` file whose bytes are on the way. */
@@ -152,7 +153,9 @@ export async function copyNode(
       if (row.type === 'file') {
         const [job] = await tx
           .insert(jobs)
-          .values({ type: 'copy', nodeId: inserted.id, status: 'queued', progress: 0 })
+          // `userId` as well as `nodeId`: a copy that fails takes its node with it, and the owner is what
+          // keeps the row that says so readable (ARCHITECTURE.md §4 `jobs`).
+          .values({ type: 'copy', userId: ownerUserId, nodeId: inserted.id, status: 'queued', progress: 0 })
           .returning();
         pending.push({ sourceNodeId: row.id, targetNodeId: inserted.id, jobId: job.id });
       }
@@ -164,16 +167,22 @@ export async function copyNode(
   for (const item of queued) {
     const enqueued = await enqueue(QUEUE_NODE_COPY, { ...item, ownerUserId });
     if (enqueued === null) {
-      // Same posture as an upload with no runner attached (`src/services/upload.ts`): the row is marked
-      // failed rather than left `pending` forever, so the reservation is released and the member is told.
-      await db
-        .update(nodes)
-        .set({ state: 'error', updatedAt: new Date() })
-        .where(eq(nodes.id, item.targetNodeId));
-      await db
-        .update(jobs)
-        .set({ status: 'failed', error: "This server isn't copying files right now.", updatedAt: new Date() })
-        .where(eq(jobs.id, item.jobId));
+      /**
+       * Same posture as an upload with no runner attached, which is why it is the same call
+       * (`src/services/upload.ts` `failUpload`) rather than the same shape written out again — the two
+       * diverging is exactly what a copied-out posture invites.
+       *
+       * *It used to mark the destination row `error` and leave it there,* and the reason that stopped being
+       * right is the reason it stopped being right for an upload (ARCHITECTURE.md §3 "Write"): the row
+       * describes a file the vault does not have, in a folder the member is looking at, holding a name.
+       * A copy the queue never accepted stored nothing at all.
+       *
+       * No `ownerUserId` is passed, so no `activity_log` entry is written — deliberately, because that
+       * table's `action` is `upload | delete` and recording a failed copy as a failed upload would put a
+       * wrong fact on the admin's per-member history (§4). The job row carries the reason, which is what
+       * the member's own tray reads.
+       */
+      await failUpload(item.targetNodeId, item.jobId, "This server isn't copying files right now.");
     }
   }
 

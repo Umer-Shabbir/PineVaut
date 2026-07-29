@@ -64,6 +64,20 @@
       "when": 1785237626185,
       "tag": "0008_vengeful_imperial_guard",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1785322860854,
+      "tag": "0009_overconfident_kate_bishop",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1785327241139,
+      "tag": "0010_grey_multiple_man",
+      "breakpoints": true
     }
   ]
 }

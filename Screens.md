@@ -1,6 +1,6 @@
 # PineVault — screen-by-screen design prompts
 
-Eighteen prompts. **Each one is self-contained** — the full design system is repeated inside every prompt, so you paste one prompt, get one screen, and never need to prepend anything. *(Screens 17 and 18, added 2026-07-28, are the exception and say why at the top of their section: they reference `DESIGN.md` §6.2 for tokens instead of repeating a palette block that was superseded the same day.)*
+Eighteen prompts. **Each one is self-contained** — the full design system is repeated inside every prompt, so you paste one prompt, get one screen, and never need to prepend anything. *(Screens 17 onward, added from 2026-07-28, are the exception and say why at the top of their section: they reference `DESIGN.md` §6.2 for tokens instead of repeating a palette block that was superseded the same day. There are twenty-two now; the count in the sentence above is the original set.)*
 
 ---
 
@@ -37,7 +37,23 @@ Eighteen prompts. **Each one is self-contained** — the full design system is r
 
 *And the two smaller corrections those brought with them.* **Screen 6**'s name-taken row now offers **two** answers, not one: Replace, and **Keep both** — a member with a genuinely different file that happens to share a name previously had to rename it on disk first. Its failed row gains **Remove** beside Retry, because retry alone is half an answer. **Screen 7**'s delete dialog no longer "keeps its wording" as the note above promised it would; see Screen 7 for why that promise was the wrong one.
 
+**One more gap closed on 2026-07-29, and this one was member-side (`DESIGN.md` §4.10, Screen 22).** The paragraph above says there was no settings surface anywhere in the product and then describes only the admin's half. The member's half stayed missing for another day: every decision about how the app looks and behaves was made once, for everybody, in a source file, and the theme was the only exception. **Screen 22** is the new screen. Three things in the table above are touched by it and none is overruled:
+
+*"Failure notices are in-app and persistent" is now a preference rather than a constant, and still in-app.* Push is still not built and email is still excluded, so the three notification switches choose between a toast and the activity panel — both in-app, both persistent in the panel. The reason given in the table is unchanged; what changed is that a member can decide which of the two an event gets.
+
+*"No previews or thumbnails, ever" stays half-overruled in exactly the place it already was.* Screen 22 adds a **grid** layout to Screen 5, and a grid is the obvious place a thumbnail would go — so it is worth saying plainly that it does not have one. Previews were overruled because they decrypt *the one file somebody clicked*; a thumbnail grid decrypts every file in a folder to draw one screen, which is the cost the 2026-07-28 note kept as a reason. The grid is type icons, at a larger size. Screen 5's "type icons only, at every size, in every layout" is load-bearing rather than rhetorical.
+
+*And one correction that was nobody's decision, just wrong.* Every size in the app was computed in binary and labelled in decimal — 1024³ bytes rendered as "5.0 GB", which is 7.4% off what those letters mean. Both conventions are now offered and both are honest. Any frame in these prompts showing a size in `GB` is a binary figure unless it says `GiB`.
+
 *Two other gaps, both admin-side.* There was **no settings surface anywhere in the product** — every tunable was an environment variable or a constant in the source, so the admin's only levers were per-member quota and the four account actions. And **nothing could tell whether the background maintenance was running**: it depends on an external scheduler the household has to set up, and a pool that had silently stopped repairing itself looked identical to a healthy one on Screen 9. Both are **Screen 18**, and Screen 9 gains one attention item — maintenance overdue — which is ordered *above* every other item on that screen, because the rest of its figures are computed from the data the maintenance is supposed to be correcting.
+
+**And two corrections to Screen 6 itself, from running the app on 2026-07-29 (`DESIGN.md` §4.11).** Neither adds a state; both change what an existing one means.
+
+*The tray now survives a page reload.* Screen 6's second sentence — "uploads resume: a large file survives a dropped connection and picks up where it stopped" — was true of the network and untrue of the page: a refresh destroyed every transfer in flight and emptied the tray as though nothing had been happening. Every row in the list of conditions below now comes back after a reload, in the condition it was in, and an *uploading* row picks up from the offset the server already has rather than from zero. Nothing about the frames changes; what changes is that they are reachable after a refresh, which is the more common of the two interruptions the screen was designed for.
+
+*The failed row's **Retry** is now conditional, and the row says why when it is absent.* A failure put back after a reload, whose file had already reached the server in full, has no bytes left in this browser to send again — they are given back the moment the server has them all, because they are the member's own data sitting on their device. So the row offers Remove alone, plus one sentence: *"Nothing was stored. Choose the file again to send it."* This is the same rule as the batch controls two paragraphs down — a control that would do nothing is not rendered — and the same rule makes **Retry all failed** disappear when no failed row can be retried. Frame it: a failed row with both buttons, and one with only Remove.
+
+*One thing the screen no longer has to depict anywhere else.* Screen 5's file rows had a **"Didn't finish"** state for a file whose upload failed. A failed upload now leaves no file at all, so that pill is a leftover for a household upgrading across the change rather than a state the app produces — worth knowing before drawing it as though it were ordinary.
 
 *Screen 10 — a fourth Drive state, **"Leaving the pool"**.* Screen 10 lists three (active, permission expired, error), which left a gap: a Drive whose removal has been started spends the whole evacuation looking exactly like a healthy one, so an admin who reloads mid-removal is told nothing. The pill is `info`-toned, not warning or danger, because the operation is going to plan; beneath it the card says how many files are still being rebuilt elsewhere and that the Drive takes on no new ones meanwhile. The destructive button becomes "Continue removing", since pressing it again is how a stalled evacuation is nudged along rather than a second removal. Screen 9's account summary counts these separately from both "healthy" and "need attention" — they raise no attention item, and a count with nothing behind it is exactly what an admin surface must not print.
 
@@ -646,11 +662,12 @@ thumbnails of file contents, type icons only · no sharing, public links or comm
 Design the upload experience. Two things make it unusual and both must be legible
 in the design.
 
-First, uploads resume: a large file survives a dropped connection and picks up
-where it stopped. Second, once the bytes have arrived the server keeps working on
-the file for a while, securing it and writing duplicate copies. That second phase
-has no bytes moving and no meaningful percentage, and it is exactly where a naive
-design looks broken. Make the two phases visibly different from each other.
+First, uploads resume: a large file survives a dropped connection — and, since
+2026-07-29, a page reload — and picks up where it stopped. Second, once the bytes
+have arrived the server keeps working on the file for a while, securing it and
+writing duplicate copies. That second phase has no bytes moving and no meaningful
+percentage, and it is exactly where a naive design looks broken. Make the two
+phases visibly different from each other.
 
 The drop target: a dashed 2px outline inside the file area which fills with the
 accent tint and firms to a solid accent border when files are dragged over it.
@@ -672,6 +689,11 @@ gets a row with its name, size, a 4px progress bar and one of these conditions:
               2026-07-28, a **Remove** beside it. Retry alone is half an answer:
               somebody who has decided not to try again needs a way to say so, and
               dismissing the whole tray would take the rows still working with it.
+              Since 2026-07-29 the **retry is conditional** (`DESIGN.md` §4.11): a
+              failure put back after a page reload, whose bytes the server had
+              already taken in full, has nothing left in this browser to re-send, so
+              the row offers Remove alone and one sentence saying to choose the file
+              again. Nothing was stored either way — a failed upload leaves no file.
   name-taken  the odd one out, and deliberately so: it is a **question**, not a
               failure (added 2026-07-28, `DESIGN.md` §4.6, §4.7). The row says
               something of that name is there and offers **two** answers, because
@@ -1940,4 +1962,121 @@ password.
 FRAMES  the full screen · sessions loading as skeleton rows · one session only
 (no "everywhere else" button) · several including an unfamiliar one · the
 confirmation · a rejected current password. Light and dark.
+```
+
+---
+
+# SCREEN 22 — Preferences
+
+```
+CONTEXT, TONE, UNIVERSAL RULES  as Screen 12.
+TOKENS  DESIGN.md §6.2 (design system v2), plus the three layers added with this
+        screen: --row-height/--row-pad-y (data-density), data-motion, and the
+        two higher-contrast palettes (data-contrast).
+
+── THE SCREEN ──────────────────────────────────────────────────────────
+
+Design the screen a member reaches from "Preferences" in the sidebar, and from
+the identity menu beside "Your account" (DESIGN.md §4.10). Screen 21 is the one
+screen about *who* the person is; this is the one about how the app should behave
+*for* them.
+
+Until this existed, every decision about how PineVault looks and behaves was
+made once, for everybody, in a source file. The theme was the only exception and
+it was a two-position toggle. A household of two to six people does not share one
+pair of eyes.
+
+**It is not Screen 18.** That screen is household-wide policy — copies per file,
+trash retention, sign-in limits — and it is admin-only. This affects nobody but
+the person setting it, which is what makes it member-facing at all. An admin has
+both and sees both in the nav, under two different names and two different
+glyphs: a cog for the system, sliders for how it looks.
+
+Seven cards, in the order somebody is likely to have come for them: Appearance,
+File browser, Sizes and dates, Confirmations, Notifications, Offline data, Motion
+and contrast. Each opens with one line saying what the whole group is for, so a
+field's own help can stay one sentence about that field — the same structure
+Screen 18 uses, for the same reason.
+
+**No Save button anywhere on the screen, and that is the one place this
+deliberately departs from Screen 18.** That screen gives each setting its own
+Save and the argument is sound: independent policies should not share a button.
+Here each control is *already* independent, and one thing more is true — a
+preference has no dangerous value. There is nothing to review before committing,
+and the result is visible the instant it lands, because the screen is drawn with
+it. So the control **is** the save. It applies immediately and rolls back with
+the reason if the server refuses.
+
+Each row: the label on the left with a quiet "Default" pill when nobody has
+touched it, the one sentence under it, and the control right-aligned at a fixed
+column width so a card's worth of them line up down one edge — a column of
+switches at four different widths reads as four unrelated settings. A row that
+has been changed carries an inline "Back to default" instead of the pill. Never a
+third button competing with the control it would undo.
+
+Controls are segmented controls, because every choice here is two or three
+mutually exclusive options all worth seeing at a glance. The one exception is
+"Open in", which lists the member's own spaces and so is a select, with
+"Whichever comes first" as its first entry rather than an empty state.
+
+**Appearance** — theme with *three* options, light / dark / match my device. The
+third is the reason this screen exists at all and it does not overturn
+DESIGN.md §6.2: that rule is about not *inferring* a theme before anybody has
+said anything, and somebody choosing "match my device" has said something. When
+it is selected, the card adds a line saying which one is showing right now and
+that it will change with the device. Then row height, comfortable or compact.
+
+**File browser** — what a folder opens as (table or grid), what it is sorted on,
+which direction, and which space. Say under the group that these decide how a
+folder *opens*: the toolbar still switches layout and the column headers still
+sort, for this visit. Default means default, not mandatory.
+
+**Sizes and dates** — binary (KiB, MiB, GiB) or decimal (KB, MB, GB), timestamps
+relative or exact, and the date format as three unambiguous samples: "5 Mar
+2026", "Mar 5, 2026", "2026-03-05". Show the samples as the labels themselves,
+because a format is the one thing a name describes worse than an example does.
+
+**Confirmations** — ask before deleting, on or off. The help has to carry the
+whole reason it is safe to turn off: it goes straight to Trash, where it can
+still be restored, and deleting for good always asks whichever way this is set.
+Do not dress this as a warning. It is a member declining a click, not disabling a
+safety net.
+
+**Notifications** — three events, each with "Tell me" or "Stay quiet": an upload
+finished, an upload failed, nearing the allowance. The group line says that
+everything is recorded in the activity panel either way and this is only about
+the pop-up. Close the card with the member's actual usage as a figure and a
+percentage, because a threshold you cannot see is a promise you cannot check.
+
+**Offline data** — one switch and one button, in that order and in the same card.
+The switch is "keep file names on this device", and its help says both halves of
+what off means: nothing is stored between sessions, and the app will say it
+cannot reach the server rather than showing a stale listing. The button is "clear
+offline data on this device" and it names what it is about to remove, counting
+any uploads still waiting for a connection, because those are the one thing
+genuinely lost. Scope every sentence to *this device* — that is the only truthful
+scope. Its confirmation is **not** the danger-tinted dialog: nothing in the vault
+is destroyed and the remedy is to open the app with a connection.
+
+**Motion and contrast** — reduce motion and higher contrast, each with three
+options: match my device / always / never. The group line says these follow the
+device unless told otherwise. "Never" is not a mistake in the list — a member
+whose device asks for reduced motion and who would rather it didn't here is
+exactly who an override is for.
+
+There is deliberately **no "reset everything"** button. Each row has its own way
+back, which is where somebody actually wants to go; one button that undid seven
+unrelated decisions is the shape of thing Screen 18 already rejected.
+
+FRAMES, light and dark
+  the full screen at every default
+  the full screen with several changed, showing the pills replaced by undos
+  the Appearance card with "match my device" selected, showing the extra line
+  one card mid-save, and one with a rejected save reported
+  the whole screen loading, as skeleton rows matching the real field geometry
+  the offline-data card with uploads queued, and its confirmation
+  the whole app in higher contrast, light and dark, so the palette can be judged
+  the file browser in both layouts and both row heights — the four states this
+    screen is really about
+  mobile, where the control drops under its own label
 ```

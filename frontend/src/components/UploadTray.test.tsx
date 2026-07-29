@@ -249,6 +249,28 @@ describe('a failed upload', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
     expect(onCancel).toHaveBeenCalledWith('a');
   });
+
+  it('drops Retry when this browser no longer has the bytes to send', () => {
+    // A failure put back after a reload, whose file had already reached the server in full: the local copy
+    // is given back at hand-over (`lib/offlineUploadQueue.ts`), so there is nothing left to re-send. A
+    // Retry that did nothing would teach a member that the tray's controls are decorative.
+    renderTray([
+      item({
+        id: 'a',
+        name: 'holiday.mp4',
+        status: 'failed',
+        errorMessage: 'The pool had nowhere to put it.',
+        retryable: false,
+      }),
+    ]);
+
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retry all failed' })).toBeNull();
+    // And it says why, rather than leaving a dead end (DESIGN.md §6.5).
+    expect(rowTextFor('holiday.mp4')).toContain('Choose the file again');
+    // Removing the row is still offered — it is the only thing left to do with it.
+    expect(screen.getByRole('button', { name: 'Remove' })).toBeTruthy();
+  });
 });
 
 describe('the rest of the tray', () => {

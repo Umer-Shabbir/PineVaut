@@ -11,4 +11,9 @@ export interface ActivityEntry {
   indeterminate?: boolean;
   updatedAt: string;
   errorMessage?: string;
+  /**
+   * Whether "Try again" can do anything for a failed entry — see `UploadItem.retryable` in
+   * `types/upload.ts`, which this mirrors. Absent means yes.
+   */
+  retryable?: boolean;
 }

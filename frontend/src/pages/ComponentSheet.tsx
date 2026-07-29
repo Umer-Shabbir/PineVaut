@@ -18,17 +18,21 @@ import { StatusPill } from '@/components/StatusPill';
 import type { StatusTone } from '@/components/StatusPill';
 import { QuotaBar } from '@/components/QuotaBar';
 import { FileTable, FileTableSkeleton } from '@/components/FileTable';
+import { FileGrid, FileGridSkeleton } from '@/components/FileGrid';
 import { FileTypeIcon } from '@/components/FileTypeIcon';
 import { UploadTray } from '@/components/UploadTray';
 import { Breadcrumb } from '@/components/Breadcrumb';
 import { EmptyState } from '@/components/EmptyState';
 import { SkeletonBlock } from '@/components/Skeleton';
-import { useTheme } from '@/lib/theme';
+import { useTheme } from '@/lib/preferences';
 import type { FileNode, SortDirection, SortField } from '@/types/files';
 import type { UploadItem } from '@/types/upload';
 import '@/components/VersionsDialog.css';
 import '@/components/PreviewOverlay.css';
 import '@/pages/Search.css';
+// The preference field's styles live with the one page that uses it, so the sheet has to pull them in the same
+// way it does for the two patterns it borrows from Search and the dialogs.
+import '@/pages/Preferences.css';
 import './ComponentSheet.css';
 
 type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'destructive';
@@ -1036,6 +1040,114 @@ function BrandSection() {
   );
 }
 
+/**
+ * The grid layout of a folder (DESIGN.md §4.10, §6.4) — the second of the two the member chooses between.
+ *
+ * Type icons in both, never thumbnails: Screens.md Screen 5's rule is unchanged, and the reason is that a
+ * thumbnail grid means decrypting every file in a folder to draw one screen.
+ */
+function FileGridSection() {
+  return (
+    <div className="pv-sheet__field-row pv-sheet__field-row--wide">
+      <FieldDemo caption="Grid — rest">
+        <FileGrid
+          rows={SHEET_NODES}
+          selectedIds={EMPTY_SELECTION}
+          onToggleSelect={() => {}}
+          onOpenFolder={() => {}}
+          onDownload={() => {}}
+          onPreview={() => {}}
+          canPreview={() => true}
+          onOpenActions={() => {}}
+        />
+      </FieldDemo>
+      <FieldDemo caption="Grid — hovered, overflow revealed">
+        <div className="pv-sheet__force" data-force="hover">
+          <FileGrid
+            rows={SHEET_NODES}
+            selectedIds={EMPTY_SELECTION}
+            onToggleSelect={() => {}}
+            onOpenFolder={() => {}}
+            onDownload={() => {}}
+            onPreview={() => {}}
+            canPreview={() => true}
+            onOpenActions={() => {}}
+          />
+        </div>
+      </FieldDemo>
+      <FieldDemo caption="Grid — selected">
+        <FileGrid
+          rows={SHEET_NODES}
+          selectedIds={new Set(['sheet-file'])}
+          onToggleSelect={() => {}}
+          onOpenFolder={() => {}}
+          onDownload={() => {}}
+          onPreview={() => {}}
+          canPreview={() => true}
+          onOpenActions={() => {}}
+        />
+      </FieldDemo>
+      <FieldDemo caption="<FileGridSkeleton /> — matching the tile geometry">
+        <FileGridSkeleton count={4} />
+      </FieldDemo>
+    </div>
+  );
+}
+
+/**
+ * The preference field (DESIGN.md §4.10, §6.4).
+ *
+ * Deliberately **not** a component in `components/` — like the admin's setting field, it is used on exactly one
+ * page, and a shared vocabulary that admits single-use pieces stops being a vocabulary. It is here because the
+ * three states are worth being able to see side by side, and because a second preferences-shaped screen would
+ * be the moment to extract it.
+ *
+ * Rendered from the real markup rather than by importing the page, which would drag its data loading in.
+ */
+function PreferenceFieldSection() {
+  const states: { caption: string; isDefault: boolean; value: string }[] = [
+    { caption: 'At its default — a quiet pill, not a warning', isDefault: true, value: 'light' },
+    { caption: 'Changed — an inline undo, never a fourth button', isDefault: false, value: 'dark' },
+  ];
+  return (
+    <div className="pv-sheet__field-row pv-sheet__field-row--wide">
+      {states.map((state) => (
+        <FieldDemo key={state.caption} caption={state.caption}>
+          <div className="pv-prefs__field">
+            <div className="pv-prefs__field-text">
+              <div className="pv-prefs__field-label">
+                <span>Theme</span>
+                {state.isDefault && <StatusPill tone="neutral">Default</StatusPill>}
+              </div>
+              <p className="pv-prefs__field-help">
+                Light is what PineVault is designed around. Matching your device follows its light and dark
+                setting as it changes.
+              </p>
+              {!state.isDefault && (
+                <button type="button" className="pv-prefs__undo">
+                  Back to default
+                </button>
+              )}
+            </div>
+            <div className="pv-prefs__field-control">
+              <SegmentedControl
+                label="Theme"
+                value={state.value}
+                segments={[
+                  { value: 'light', label: 'Light' },
+                  { value: 'dark', label: 'Dark' },
+                  { value: 'system', label: 'Match my device' },
+                ]}
+                onChange={() => {}}
+              />
+            </div>
+          </div>
+        </FieldDemo>
+      ))}
+    </div>
+  );
+}
+
 const SECTIONS: { id: string; title: string; render: () => ReactNode }[] = [
   { id: 'brand', title: 'Brand', render: BrandSection },
   { id: 'page-header', title: 'Page header', render: PageHeaderSection },
@@ -1049,6 +1161,8 @@ const SECTIONS: { id: string; title: string; render: () => ReactNode }[] = [
   { id: 'meters', title: 'Meters', render: MeterSection },
   { id: 'storage', title: 'Storage bar', render: StorageBarSection },
   { id: 'file-row', title: 'File row', render: FileRowSection },
+  { id: 'file-grid', title: 'File grid', render: FileGridSection },
+  { id: 'preference-field', title: 'Preference field', render: PreferenceFieldSection },
   { id: 'folder-path', title: 'Folder path', render: FolderPathSection },
   { id: 'toasts', title: 'Toasts', render: ToastsSection },
   { id: 'dialog', title: 'Dialog shell', render: DialogShellSection },

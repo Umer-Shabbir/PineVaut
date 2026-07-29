@@ -9,7 +9,7 @@ import * as jobsService from '@/services/jobs';
 export const jobsRouter = Router();
 jobsRouter.use(requireSession);
 
-function toDto(job: { id: string; type: string; nodeId: string | null; nodeName: string; status: string; progress: number | null; error: string | null; createdAt: Date; updatedAt: Date }) {
+function toDto(job: { id: string; type: string; nodeId: string | null; nodeName: string | null; status: string; progress: number | null; error: string | null; createdAt: Date; updatedAt: Date }) {
   return {
     id: job.id,
     type: job.type,

@@ -76,9 +76,13 @@ function ActivityRow({ entry, onRetry }: { entry: ActivityEntry; onRetry: (id: s
         {entry.phase === 'failed' && (
           <div className="pv-activity-row__failed">
             <p className="pv-activity-row__error">{entry.errorMessage ?? 'This failed.'}</p>
-            <Button variant="secondary" size="sm" onClick={() => onRetry(entry.id)}>
-              Try again
-            </Button>
+            {/* Offered only while this browser still holds the bytes — an upload put back after a reload,
+                whose file had already reached the server in full, has nothing left here to send again. */}
+            {entry.retryable !== false && (
+              <Button variant="secondary" size="sm" onClick={() => onRetry(entry.id)}>
+                Try again
+              </Button>
+            )}
           </div>
         )}
 

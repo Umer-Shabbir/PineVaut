@@ -12,7 +12,6 @@ import { BadRequestError } from '@/lib/errors';
 import * as nodesService from '@/services/nodes';
 import * as searchService from '@/services/nodeSearch';
 import { copyNode } from '@/services/nodeCopy';
-import { discardFailedUpload } from '@/services/upload';
 import type { NodeRow } from '@/services/nodes';
 
 export const nodesRouter = Router();
@@ -283,23 +282,13 @@ nodesRouter.post('/:id/star', async (req, res, next) => {
   }
 });
 
-/**
- * Drops a node left behind by a failed upload (`src/services/upload.ts`).
- *
- * Distinct from `DELETE /:id`, which trashes: an `error` node is a record that something didn't happen
- * rather than something the member has, so it is removed outright and never appears in the trash for them
- * to delete a second time. Refuses anything that isn't a failed file, so it can't be used as a way past
- * the trash for a real one.
+/*
+ * `POST /:id/discard` was here until 2026-07-29, and it is gone rather than kept because the state it
+ * operated on can no longer exist. It removed a node left behind in `error` by a failed upload; a failed
+ * upload now leaves no node at all (`src/services/upload.ts` `failUpload`, ARCHITECTURE.md §3 "Write"),
+ * so there is nothing for a member to discard. Leftovers in a database migrated from before that change
+ * are cleared by `reservation-sweep` (§8) rather than by a route nothing would call.
  */
-nodesRouter.post('/:id/discard', async (req, res, next) => {
-  try {
-    const { id } = idParamSchema.parse(req.params);
-    await discardFailedUpload(req.authUser!.id, id);
-    res.status(204).end();
-  } catch (err) {
-    next(err);
-  }
-});
 
 nodesRouter.get('/:id/breadcrumb', async (req, res, next) => {
   try {

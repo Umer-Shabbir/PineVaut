@@ -37,6 +37,17 @@
   box-shadow: var(--focus-ring);
 }
 
+/* The grid has no column headers to click, so it needs the sort select on desktop as well — the same
+   reason the mobile layout has always shown it (DESIGN.md §4.10, Screens.md Screen 5: "sorting moves
+   into a select in the toolbar"). Hiding it here would leave the grid with no way to sort at all. */
+.pv-toolbar--grid .pv-toolbar__sort {
+  display: block;
+}
+
+.pv-toolbar__view {
+  flex-shrink: 0;
+}
+
 .pv-toolbar__filter {
   display: flex;
   align-items: center;

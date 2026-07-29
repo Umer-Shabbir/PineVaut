@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { Navigate, Outlet, Route, Routes } from 'react-router';
 import Login from '@/pages/Login';
 import Signup from '@/pages/Signup';
@@ -6,6 +7,7 @@ import AcceptInvite from '@/pages/AcceptInvite';
 import Files from '@/pages/Files';
 import Search from '@/pages/Search';
 import Account from '@/pages/Account';
+import Preferences from '@/pages/Preferences';
 import Trash from '@/pages/Trash';
 import Overview from '@/pages/Overview';
 import Settings from '@/pages/Settings';
@@ -18,6 +20,7 @@ import NotFound from '@/pages/NotFound';
 import ServerError from '@/pages/ServerError';
 import ComponentSheet from '@/pages/ComponentSheet';
 import { useCurrentUser } from '@/lib/useCurrentUser';
+import { loadPreferences } from '@/lib/preferences';
 import { useAuthOutletContext } from '@/lib/authContext';
 
 /**
@@ -38,6 +41,23 @@ import { useAuthOutletContext } from '@/lib/authContext';
  */
 function RequireAuth() {
   const { user, loading, refresh } = useCurrentUser();
+
+  /**
+   * The member's own preferences (DESIGN.md §4.10), read here because this is the one component above every
+   * authed page — so `usePreferences()` anywhere below it re-renders when one changes, and the formatters in
+   * `lib/format.ts` are re-read on the same pass.
+   *
+   * Deliberately **not** awaited before rendering. The app already opens on the appearance this browser last
+   * showed (`lib/preferencesStore.ts` applies the device mirror at module load), so blocking the first paint on
+   * a second request would buy a flash-free load the app already has, at the cost of a slower one — and on a
+   * free tier that can cold-start for tens of seconds (ARCHITECTURE.md §9), "slower" is the expensive half.
+   */
+  const userId = user?.id;
+  useEffect(() => {
+    if (!userId) return;
+    void loadPreferences(userId);
+  }, [userId]);
+
   if (loading) return null;
   if (!user) return <Navigate to="/login" replace />;
   if (user.mustChangePassword) return <SetPassword displayName={user.displayName} onDone={refresh} />;
@@ -69,6 +89,10 @@ export default function App() {
         {/* The member's own account (DESIGN.md §4.9) — name, password, sessions. Deliberately not under
             RequireAdmin: it is the one screen in the app that is only ever about the person looking at it. */}
         <Route path="/account" element={<Account />} />
+        {/* The member's own preferences (DESIGN.md §4.10). Not under RequireAdmin, and deliberately a
+            different screen from the admin's `/settings`: that is household-wide policy for everybody, this
+            is one person's own view of their own files. An admin has both, and sees both in the nav. */}
+        <Route path="/preferences" element={<Preferences />} />
         {/* Every member's own trash (DESIGN.md §4.6) — not admin-only: it holds their files, and the
             server scopes it to the session, so there is nothing here for an admin to administer. */}
         <Route path="/trash" element={<Trash />} />

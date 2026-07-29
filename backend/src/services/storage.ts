@@ -8,7 +8,7 @@ import { and, desc, eq, gte, inArray, ne, notInArray, sql } from 'drizzle-orm';
 import { db } from '@/db';
 import { chunkLocations, chunks, googleAccounts, nodes } from '@/db/schema';
 import { CHUNK_OVERHEAD_BYTES, sealedSizeOf } from '@/lib/chunkCrypto';
-import { openSecret, sealSecret } from '@/lib/crypto';
+import { SealedSecretUnreadableError, openSecret, sealSecret } from '@/lib/crypto';
 import { ConflictError } from '@/lib/errors';
 import { getSetting } from '@/services/settings';
 import * as drive from '@/drive/client';
@@ -66,17 +66,59 @@ export interface ChunkPlacement {
   remotePath: string;
 }
 
-/** Loads an account's decrypted tokens. The plaintext never leaves this process (AGENTS.md §2 #3). */
+/**
+ * Loads an account's decrypted tokens. The plaintext never leaves this process (AGENTS.md §2 #3).
+ *
+ * **A token that will not open marks the Drive rather than only failing the caller.** A stored token is
+ * sealed under a master-key label (ARCHITECTURE.md §6), so if that label's key is replaced without the
+ * old one being retired, every token written before the swap becomes unreadable — permanently, and for
+ * every caller. Left as a bare throw, that Drive stays `active`, `chooseTargets` keeps picking it because
+ * it has the most free space, and **every** upload in the household fails with a GCM error in the server
+ * log and a generic sentence in the member's tray.
+ *
+ * Marking it `revoked` is what §8's token-check promises for the equivalent case: the condition "surfaces
+ * on the Accounts page instead of inside a member's failed upload". The allocator only writes to `active`
+ * accounts, so one poisoned upload is the most this can cost, and the remedy the Accounts screen already
+ * offers — re-consent — is exactly the right one: a renewal rewrites both tokens under the current key.
+ */
 async function driveSession(accountId: string): Promise<DriveSession> {
   const [account] = await db.select().from(googleAccounts).where(eq(googleAccounts.id, accountId)).limit(1);
   if (!account) throw new ConflictError('One of the pooled Drives is no longer available.');
 
-  return {
-    accountId: account.id,
-    refreshToken: openSecret(account.refreshTokenEncrypted),
-    accessToken: account.accessTokenEncrypted ? openSecret(account.accessTokenEncrypted) : null,
-    accessTokenExpiresAt: account.tokenExpiresAt,
-  };
+  try {
+    return {
+      accountId: account.id,
+      refreshToken: openSecret(account.refreshTokenEncrypted),
+      accessToken: account.accessTokenEncrypted ? openSecret(account.accessTokenEncrypted) : null,
+      accessTokenExpiresAt: account.tokenExpiresAt,
+    };
+  } catch (err) {
+    if (!(err instanceof SealedSecretUnreadableError)) throw err;
+    await markGrantUnreadable(accountId, err);
+    throw new ConflictError(
+      "One of the pooled Drives can't be used right now — its stored permission needs renewing. " +
+        'An admin can renew it from the Accounts screen.',
+    );
+  }
+}
+
+/**
+ * Takes a Drive whose stored token cannot be opened out of the allocator's reach and onto the Accounts
+ * screen, where the button that fixes it lives.
+ *
+ * The message is safe to log in full: {@link SealedSecretUnreadableError} carries a key **label** and the
+ * names of two environment variables, never key material and never a token (golden rule §2 #5).
+ */
+async function markGrantUnreadable(accountId: string, err: SealedSecretUnreadableError): Promise<void> {
+  // `leaving` is deliberately not overwritten: a Drive on its way out has no grant worth worrying about
+  // (the same exclusion §8's token-check makes), and taking it back to `revoked` would strand the
+  // evacuation that is trying to finish.
+  const [changed] = await db
+    .update(googleAccounts)
+    .set({ status: 'revoked' })
+    .where(and(eq(googleAccounts.id, accountId), eq(googleAccounts.status, 'active')))
+    .returning({ id: googleAccounts.id });
+  if (changed) console.warn(`Drive ${accountId} marked as needing re-consent. ${err.message}`);
 }
 
 /**

@@ -1,0 +1,124 @@
+/* The member's Preferences screen (DESIGN.md §4.10, Screens.md Screen 22). Tokens only — no raw colour,
+   radius or font-size literals (DESIGN.md §6.7). */
+
+/* The one line each card opens with, saying what the whole group is for — which is what lets a field's own
+   help stay one sentence about that field (Screens.md Screen 18 makes the same point for the admin's). */
+.pv-prefs__intro {
+  margin: 0 0 var(--space-4);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+/* Label and sentence on the left, the control on the right, separated by a hairline from the row above.
+   The control column is fixed rather than fluid so a card's worth of segmented controls line up down the
+   right-hand edge — a column of switches at four different widths reads as four unrelated settings. */
+.pv-prefs__field,
+.pv-prefs__action {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-6);
+  padding: var(--space-4) 0;
+  border-top: 1px solid var(--border);
+}
+
+.pv-prefs__field:first-of-type {
+  border-top: none;
+  padding-top: 0;
+}
+
+.pv-prefs__field-text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  flex: 1;
+}
+
+.pv-prefs__field-label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-base);
+  font-weight: var(--weight-medium);
+  color: var(--text);
+}
+
+.pv-prefs__field-help {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  max-width: 60ch;
+}
+
+.pv-prefs__field-control {
+  flex-shrink: 0;
+  display: flex;
+  justify-content: flex-end;
+  min-width: 220px;
+}
+
+/* The "Open in" select is the one control here that isn't a segmented control, so it is pinned to the same
+   width the segments occupy rather than shrinking to its content. */
+.pv-prefs__select {
+  min-width: 200px;
+}
+
+/* Inline text rather than a third button, for the reason DESIGN.md §6.4 gives about the admin's setting
+   field: a button here would compete with the control it is undoing. */
+.pv-prefs__undo {
+  align-self: flex-start;
+  margin-top: var(--space-1);
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  font-size: var(--text-sm);
+  color: var(--accent);
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.pv-prefs__undo:hover {
+  color: var(--accent-hover);
+}
+
+.pv-prefs__undo:disabled {
+  color: var(--text-muted);
+  cursor: default;
+  text-decoration: none;
+}
+
+.pv-prefs__undo:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+  border-radius: var(--radius-sm);
+}
+
+.pv-prefs__note {
+  margin: var(--space-4) 0 0;
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+/* Below md the control drops under its own label instead of being squeezed into a column that no longer
+   has room for three segments (DESIGN.md §6.3 breakpoints). */
+@media (max-width: 768px) {
+  .pv-prefs__field,
+  .pv-prefs__action {
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+
+  .pv-prefs__field-control {
+    min-width: 0;
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .pv-prefs__select {
+    width: 100%;
+  }
+}

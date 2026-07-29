@@ -10,6 +10,17 @@ import type { Request } from 'express';
 import { z } from 'zod';
 import { auth } from '@/auth';
 import { requireSession, requireSessionAllowingPasswordChange } from '@/auth/middleware';
+import {
+  PREFERENCE_GROUPS,
+  PREFERENCE_KEYS,
+  type PreferenceKey,
+} from '@/services/preferenceRegistry';
+import {
+  listPreferences,
+  resetPreference,
+  updatePreferences,
+  type PreferenceView,
+} from '@/services/preferences';
 import { getSetting } from '@/services/settings';
 import {
   changeOwnDisplayName,
@@ -147,6 +158,81 @@ accountRouter.post('/sessions/revoke-others', async (req, res, next) => {
       await currentSessionId(req),
     );
     res.json({ ended });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * The member's own preferences (DESIGN.md §4.10, ARCHITECTURE.md §11 "One member's own preferences").
+ *
+ * Here rather than in a route group of its own, and that is the whole security argument for the shape:
+ * everything under `/api/me` is scoped to the session **by construction** — no route takes a user id, so
+ * none of them can be pointed at anyone else. A `/api/preferences/:userId` would have had to re-derive that
+ * property from an authorization check on every verb, which is the surface ARCHITECTURE.md §5 spent an audit
+ * closing on `/api/auth/admin/*`.
+ *
+ * Distinct from `/api/settings`, which stays admin-only: that is household-wide policy and this is one
+ * person's own view of their own files. The one place they meet is `previewMaxBytes` on `GET /` above, and
+ * the note there says why that single threshold crosses over.
+ */
+function toPreferenceDto(view: PreferenceView) {
+  return {
+    key: view.key,
+    value: view.value,
+    isDefault: view.isDefault,
+    label: view.definition.label,
+    help: view.definition.help,
+    group: view.definition.group,
+    kind: view.definition.kind,
+    choices: view.definition.choices,
+    default: view.definition.default,
+  };
+}
+
+function preferencesBody(views: PreferenceView[]) {
+  // The group copy travels with the values so the screen has one source for both, exactly as the admin
+  // Settings screen reads its labels and help off the registry rather than restating them.
+  return { preferences: views.map(toPreferenceDto), groups: PREFERENCE_GROUPS };
+}
+
+accountRouter.get('/preferences', async (req, res, next) => {
+  try {
+    res.json(preferencesBody(await listPreferences(req.authUser!.id)));
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * `{ "theme": "system", "density": "compact" }` — a partial map, so the screen can save one control or a
+ * whole card with the same request. `null` is a real value here (it is what `defaultSpace` means by "the
+ * first one"), so the schema has to admit it rather than treating it as an omission.
+ *
+ * Unknown keys and unacceptable values are refused as a whole rather than partly applied
+ * (`services/preferences.ts`), which is why this schema stays loose and the service stays strict: one place
+ * decides what a preference may hold.
+ */
+const preferencesUpdateSchema = z.record(z.string(), z.union([z.string().max(64), z.null()]));
+
+accountRouter.patch('/preferences', async (req, res, next) => {
+  try {
+    const changes = preferencesUpdateSchema.parse(req.body);
+    res.json(preferencesBody(await updatePreferences(req.authUser!.id, changes)));
+  } catch (err) {
+    next(err);
+  }
+});
+
+const preferenceKeyParamSchema = z.object({
+  key: z.enum(PREFERENCE_KEYS as [PreferenceKey, ...PreferenceKey[]]),
+});
+
+/** Back to the registry's default — which deletes the row rather than writing the default into it. */
+accountRouter.delete('/preferences/:key', async (req, res, next) => {
+  try {
+    const { key } = preferenceKeyParamSchema.parse(req.params);
+    res.json(preferencesBody(await resetPreference(req.authUser!.id, key)));
   } catch (err) {
     next(err);
   }

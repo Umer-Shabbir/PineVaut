@@ -4,7 +4,7 @@
 import { and, eq, isNull, lt, sql } from 'drizzle-orm';
 import { db } from '@/db';
 import { activityLog, jobs, nodes } from '@/db/schema';
-import { ConflictError, NameTakenError, NotFoundError, QuotaExceededError } from '@/lib/errors';
+import { ConflictError, NameTakenError, QuotaExceededError } from '@/lib/errors';
 import { applyUploadExpiry, uploadStore } from '@/lib/uploadStore';
 import { QUEUE_UPLOAD, enqueue } from '@/jobs/queue';
 import {
@@ -84,17 +84,16 @@ export async function reserveUpload(
   let existing = await findLiveSibling(ownerUserId, spaceId, parentId, name);
 
   /**
-   * **A retry never has to fight the failure it is retrying.**
+   * **A leftover `error` file is not something in the way.**
    *
-   * A failed upload deliberately leaves its node behind in `error` so the member can find out and retry
-   * it from their tray (this file's `failUpload`, Screens.md Screen 6) — but that row also holds the
-   * *name*, so the retry collided with it and was refused, which made the one button the row exists to
-   * offer the one button that could not work. An `error` file holds nothing by construction (a failed
-   * job takes its Drive writes back before reporting, `src/jobs/uploadProcessor.ts`), so it is dropped
-   * outright rather than replaced or versioned: there is no content to keep and nothing to undo.
+   * Nothing produces one any more — a failed upload leaves no row at all (see {@link failUpload}) — but a
+   * database migrated from before that change can still hold them, and each one holds a *name*, so a
+   * re-upload of the same file would be refused against a row that represents something the member never
+   * had. They are dropped rather than replaced or versioned: there is no content to keep and nothing to
+   * undo. `reservation-sweep` clears the rest of them in the background ({@link sweepAbandonedUploads}).
    */
   if (existing?.type === 'file' && existing.state === 'error') {
-    await discardFailedUpload(ownerUserId, existing.id);
+    await removeUploadNode(existing.id);
     existing = null;
   }
 
@@ -151,7 +150,9 @@ export async function reserveUpload(
 
     const [openedJob] = await tx
       .insert(jobs)
-      .values({ type: 'upload', nodeId: inserted.id, status: 'queued', progress: 0 })
+      // `userId` as well as `nodeId`, because the node is what a failure takes away and the owner is
+      // what keeps the row readable afterwards (ARCHITECTURE.md §4 `jobs`).
+      .values({ type: 'upload', userId: ownerUserId, nodeId: inserted.id, status: 'queued', progress: 0 })
       .returning();
 
     return { node: inserted, job: openedJob };
@@ -189,29 +190,20 @@ async function findLiveSibling(
 }
 
 /**
- * Removes a node left behind by a failed upload, along with anything it somehow managed to store.
+ * Removes a file node an upload never completed, along with anything it managed to store on the way.
  *
- * Not a trash move: an `error` node is not something the member had, it is a record that something they
- * tried did not happen, and putting it in the trash would ask them to delete it a second time. The
- * stored-location sweep is belt-and-braces — a failed job rolls its own Drive writes back before it
- * reports (`src/jobs/uploadProcessor.ts`), and a swept reservation never had any — but collecting them
- * costs one indexed query and the alternative is orphaned ciphertext nothing will ever look for.
+ * The one primitive behind every unsuccessful outcome (see {@link failUpload}): the row goes, its
+ * `chunks` and `chunk_locations` go with it through the cascade, and any Drive copies are queued for
+ * removal. Not a trash move — the trash is for things the member *had*, and asking somebody to delete a
+ * file that was never stored would be asking them to tidy up after a failure.
  *
- * Exported because the upload tray offers it as "remove" beside "retry" (Screens.md Screen 6).
+ * The stored-location sweep is belt-and-braces: a failed job rolls its own Drive writes back before it
+ * reports (`src/jobs/uploadProcessor.ts`) and an abandoned reservation never had any. It costs one
+ * indexed query, and the alternative is orphaned ciphertext that nothing will ever look for again.
  */
-export async function discardFailedUpload(ownerUserId: string, nodeId: string): Promise<void> {
-  const [node] = await db
-    .select()
-    .from(nodes)
-    .where(and(eq(nodes.id, nodeId), eq(nodes.ownerUserId, ownerUserId)))
-    .limit(1);
-  if (!node) throw new NotFoundError();
-  if (node.type !== 'file' || node.state !== 'error') {
-    throw new ConflictError('That upload did not fail, so it has to be deleted the ordinary way.');
-  }
-
+async function removeUploadNode(nodeId: string): Promise<void> {
   const locations = await collectStoredLocations([nodeId]);
-  await db.delete(nodes).where(and(eq(nodes.id, nodeId), eq(nodes.ownerUserId, ownerUserId)));
+  await db.delete(nodes).where(eq(nodes.id, nodeId));
   await scheduleChunkCleanup(locations);
 }
 
@@ -229,21 +221,24 @@ export async function queueUploadProcessing(
 
 /** Drops a reservation whose transfer never happened, so the claimed bytes go back. */
 export async function abandonReservation(nodeId: string): Promise<void> {
-  await db.delete(nodes).where(eq(nodes.id, nodeId));
+  await removeUploadNode(nodeId);
 }
 
 /**
- * Releases reservations whose transfer never finished and never will (ARCHITECTURE.md §8 "Expiring
- * abandoned reservations"). A member who closes their laptop mid-upload leaves a `pending` node behind
- * that no other path clears: the tus `DELETE` only fires when the client actively cancels, and the
- * upload job only fails once it has bytes to fail over. Until then the reservation keeps counting
- * against that member's allowance.
+ * Releases reservations whose transfer never finished and never will (ARCHITECTURE.md §8
+ * `reservation-sweep`). A member who closes their laptop mid-upload leaves a `pending` node behind that
+ * no other path clears: the tus `DELETE` only fires when the client actively cancels, and the upload job
+ * only fails once it has bytes to fail over. Until then the reservation keeps counting against that
+ * member's allowance.
  *
- * Marked failed rather than deleted, for the same reason a failed job is: `error` nodes are excluded
- * from the used-bytes sum so the allowance comes back either way, and leaving the row means the member
- * finds out — in their tray and in the activity panel's persistent error mark (Screens.md Screen 6,
- * Screen 8) — instead of a file quietly vanishing. There is no email in this product, so an in-app
- * trace is the only way anyone ever learns.
+ * *This used to mark them `error` rather than delete them,* on the argument that "leaving the row means
+ * the member finds out ... instead of a file quietly vanishing". The row is now removed and only the job
+ * row's failure survives — see {@link failUpload} for why that is the same promise kept in a place that
+ * describes no file.
+ *
+ * It also **clears leftover `error` files**, which is a converger rather than a job of its own: nothing
+ * writes that state any more, but a database migrated from before the change can hold rows that each
+ * still occupy a name. After one pass there are none, and the query costs an index lookup.
  *
  * Also drops the half-written file from the scratch disk, whose bytes are plaintext
  * (ARCHITECTURE.md §9) and so should not outlive the reservation they belonged to.
@@ -275,6 +270,12 @@ export async function sweepAbandonedUploads(maxAgeMs?: number): Promise<number> 
     }
   }
 
+  const leftoverErrors = await db
+    .select({ nodeId: nodes.id })
+    .from(nodes)
+    .where(and(eq(nodes.state, 'error'), eq(nodes.type, 'file')));
+  for (const row of leftoverErrors) await removeUploadNode(row.nodeId);
+
   // The store only removes transfers that are genuinely incomplete (`size !== offset`), so a finished
   // upload waiting on the queue is never touched. Called on the datastore rather than through
   // `tusServer.cleanUpExpiredUploads()`, which is the same call one layer up, so a job processor
@@ -290,7 +291,7 @@ export async function sweepAbandonedUploads(maxAgeMs?: number): Promise<number> 
     console.warn('Could not clear expired upload scratch files; they will be retried next sweep.');
   }
 
-  return stale.length;
+  return stale.length + leftoverErrors.length;
 }
 
 export async function markUploadActive(jobId: string, progress: number): Promise<void> {
@@ -315,9 +316,29 @@ export async function completeUpload(nodeId: string, jobId: string, ownerUserId:
 }
 
 /**
- * Records a failed upload. The node is left behind in `error` rather than deleted so the member can
- * retry it from their tray (Screens.md Screen 6) — and `error` files are excluded from the
- * used-bytes sum, so the reservation it was holding is released either way.
+ * Records a failed upload — and **keeps nothing about the file** (revised 2026-07-29).
+ *
+ * *This used to leave the node behind in `error`,* so the member could retry it from their tray, and
+ * everything about that was defensible except what it left in the database: a row carrying the file's
+ * name, size, type, space and folder, describing something that was never stored. It showed up in the
+ * member's own folder listing as a file that isn't one, it held the name against a re-upload, and it was
+ * a row that three separate mechanisms then existed to clean up. A file the vault does not have should
+ * not be in the index of what the vault has.
+ *
+ * So the node goes, its chunk rows go with it, and any copies that reached Drive are queued for removal
+ * ({@link removeUploadNode}). The reservation is released by the row ceasing to exist rather than by
+ * `error` being excluded from the used-bytes sum, which is the same arithmetic reached more directly.
+ *
+ * **What survives is the failure, not the file.** One `jobs` row — type, status, a plain-language reason
+ * and two timestamps, with `node_id` NULL and no name, size or destination — plus one `activity_log`
+ * entry, which by design has never carried a file name (ARCHITECTURE.md §4). That is deliberate and it
+ * is the point of §8's argument about the sweep: there is no email in this product, so an in-app trace is
+ * the only way anybody ever learns an upload failed. Deleting *that* too would make a failed upload
+ * indistinguishable from one that never happened.
+ *
+ * The activity entry is written with a **null** `nodeId` rather than relying on the `ON DELETE SET NULL`
+ * that would eventually null it anyway: it is inserted in the same transaction that deletes the node, so
+ * naming the node would be a foreign-key violation against a row that is already gone.
  */
 export async function failUpload(
   nodeId: string,
@@ -325,13 +346,28 @@ export async function failUpload(
   message: string,
   ownerUserId?: string,
 ): Promise<void> {
+  // Read *before* the delete, exactly as `purgeNode` does and for the same reason: the `chunks` cascade
+  // would otherwise take the only record of where the copies are. Usually empty — the upload processor
+  // rolls its own Drive writes back before reporting, and a swept reservation never had any — but a job
+  // that failed *after* committing its chunk map has real copies to release.
+  const locations = await collectStoredLocations([nodeId]);
+
   await db.transaction(async (tx) => {
-    await tx.update(nodes).set({ state: 'error', updatedAt: new Date() }).where(eq(nodes.id, nodeId));
-    await tx.update(jobs).set({ status: 'failed', error: message, updatedAt: new Date() }).where(eq(jobs.id, jobId));
+    // The job row is detached from the node before the delete, so the `ON DELETE SET NULL` doesn't have
+    // to be relied on for the row that carries the reason (`jobs.user_id` is what keeps it authorizable
+    // once it names no node — ARCHITECTURE.md §4).
+    await tx
+      .update(jobs)
+      .set({ status: 'failed', error: message, nodeId: null, updatedAt: new Date() })
+      .where(eq(jobs.id, jobId));
     if (ownerUserId) {
       await tx
         .insert(activityLog)
-        .values({ userId: ownerUserId, nodeId, action: 'upload', status: 'failed', error: message });
+        .values({ userId: ownerUserId, nodeId: null, action: 'upload', status: 'failed', error: message });
     }
+    await tx.delete(nodes).where(eq(nodes.id, nodeId));
   });
+
+  // Outside the transaction, because it queues Drive work (golden rule §2 #7).
+  await scheduleChunkCleanup(locations);
 }

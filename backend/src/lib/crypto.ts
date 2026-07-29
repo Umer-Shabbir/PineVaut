@@ -50,21 +50,70 @@ export function sealSecret(plaintext: string): string {
 }
 
 /**
+ * A stored secret that the key it names cannot open.
+ *
+ * ARCHITECTURE.md §6 promises that a key-configuration mistake "fails with a message naming the label
+ * and the variable, rather than as a GCM authentication failure that reads like data corruption" — and
+ * that promise only held for the easy half. `keyring.keyFor` already names an **unknown** label; a label
+ * that *is* configured but whose bytes are not the ones that sealed the value came back as Node's
+ * `Unsupported state or unable to authenticate data`, thrown from inside `Decipheriv.final`. That is the
+ * shape a replaced `MASTER_ENCRYPTION_KEY` takes: every value sealed under the old bytes still says `k1`,
+ * and `k1` now means something else.
+ *
+ * So the same failure is named here too. It carries the label and nothing else — a label is not key
+ * material (§6, and golden rule §2 #5 forbids the rest of it appearing anywhere).
+ */
+export class SealedSecretUnreadableError extends Error {
+  constructor(
+    readonly keyId: string,
+    /**
+     * Two causes, one class. Callers treat them identically — a stored secret that cannot be opened is
+     * unusable however it got that way, and re-creating it is the remedy either way (`services/storage.ts`
+     * marks the Drive for re-consent) — but a truncated value must not be reported as a key that needs
+     * restoring, because it isn't one and the operator would go looking for the wrong thing.
+     */
+    readonly reason: 'key-mismatch' | 'malformed' = 'key-mismatch',
+  ) {
+    super(
+      reason === 'malformed'
+        ? `A stored secret labelled "${keyId}" is malformed — too short to hold a nonce and an ` +
+            'authentication tag. It has to be re-created; nothing can open it.'
+        : `A stored secret sealed under encryption key "${keyId}" cannot be opened by the key configured ` +
+            'under that label. Restore the key that sealed it — as MASTER_ENCRYPTION_KEY if it is still ' +
+            'current, or under its own label in MASTER_ENCRYPTION_KEYS_RETIRED — or re-create the secret.',
+    );
+    this.name = 'SealedSecretUnreadableError';
+  }
+}
+
+/**
  * Reverses {@link sealSecret}. Throws on any tampering — GCM's auth tag makes a modified
  * ciphertext unrecoverable rather than silently wrong.
+ *
+ * A tag that doesn't verify leaves as {@link SealedSecretUnreadableError} rather than as Node's own
+ * message, because by the time this is reached the two causes are indistinguishable from the ciphertext
+ * and the *actionable* one is a key that has been swapped out from under stored data.
  */
 export function openSecret(sealed: string): string {
   const { keyId, payload } = splitSealed(sealed);
   const raw = Buffer.from(payload, 'base64');
-  if (raw.length <= IV_BYTES + TAG_BYTES) throw new Error('Sealed secret is malformed.');
+  if (raw.length <= IV_BYTES + TAG_BYTES) throw new SealedSecretUnreadableError(keyId, 'malformed');
 
   const iv = raw.subarray(0, IV_BYTES);
   const authTag = raw.subarray(IV_BYTES, IV_BYTES + TAG_BYTES);
   const ciphertext = raw.subarray(IV_BYTES + TAG_BYTES);
 
-  const decipher = createDecipheriv(ALGORITHM, secretKey(keyId), iv);
-  decipher.setAuthTag(authTag);
-  return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+  // `secretKey` throws for a label no key is configured under, and that error already names both the
+  // label and the variable to fix — so it is deliberately not caught and reworded here.
+  const key = secretKey(keyId);
+
+  try {
+    const decipher = createDecipheriv(ALGORITHM, key, iv);
+    decipher.setAuthTag(authTag);
+    return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+  } catch {
+    throw new SealedSecretUnreadableError(keyId);
+  }
 }
 
 /**

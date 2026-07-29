@@ -2,7 +2,7 @@ import { Breadcrumb } from '@/components/Breadcrumb';
 import { Button } from '@/components/Button';
 import { IconButton } from '@/components/IconButton';
 import type { BreadcrumbItem } from '@/types/files';
-import type { ThemeMode } from '@/lib/theme';
+import type { ResolvedTheme } from '@/types/preferences';
 import './Topbar.css';
 
 interface TopbarProps {
@@ -13,7 +13,7 @@ interface TopbarProps {
   activeUploadCount: number;
   hasUnseenFailure?: boolean;
   onActivityClick: () => void;
-  theme: ThemeMode;
+  theme: ResolvedTheme;
   onToggleTheme: () => void;
 }
 

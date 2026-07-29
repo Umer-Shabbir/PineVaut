@@ -146,6 +146,26 @@
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
   --duration-fast: 150ms;
   --duration-standard: 200ms;
+
+  /* ---- density (DESIGN.md §4.10) ----
+     Row geometry as tokens rather than literals, so the file table, the mobile cards and the grid all
+     change together and none of them can be left behind. `comfortable` is the 44px row Screens.md
+     Screen 5 specifies; `compact` fits about a third more rows on a screen.
+     These are the only px values in this file that a preference moves. */
+  --row-height: 44px;
+  --row-pad-y: var(--space-3);
+  --grid-item-pad: var(--space-4);
+  --grid-item-min: 148px;
+}
+
+/* Compact rows — written by `data-density`, set from the member's preference in
+   src/lib/preferencesStore.ts. Absent means comfortable, so the designed default lives in :root above
+   and this is purely additive. */
+:root[data-density='compact'] {
+  --row-height: 32px;
+  --row-pad-y: var(--space-2);
+  --grid-item-pad: var(--space-3);
+  --grid-item-min: 120px;
 }
 
 /* Dark is designed, not inverted — and it is entered only by explicit choice. There is no
@@ -234,13 +254,120 @@ h1 {
   letter-spacing: var(--tracking-tighter);
 }
 
+/* ---- reduced motion, in two halves (DESIGN.md §4.10) ----
+
+   The media query is the **baseline**: it is what the device asks for, and it applies to anybody who has
+   never opened the Preferences screen — including on the sign-in screens, before there is a member whose
+   preference could be read.
+
+   It is scoped to `:root:not([data-motion])` so that the moment the app writes that attribute, the member's
+   own choice takes over. That is what makes "never reduce motion" possible for somebody whose OS says reduce:
+   without the `:not()`, the media block would keep winning and the override would silently do nothing in one
+   of its two directions. `data-motion` is therefore always written with a value — `full` as well as
+   `reduced` — where the other three preference attributes are simply absent in their default state.
+
+   `!important` in both, because these have to beat a component's own transition declaration. */
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
+  :root:not([data-motion]) *,
+  :root:not([data-motion]) *::before,
+  :root:not([data-motion]) *::after {
     animation-duration: 0.001ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+:root[data-motion='reduced'] *,
+:root[data-motion='reduced'] *::before,
+:root[data-motion='reduced'] *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+}
+
+/* ---- higher contrast (DESIGN.md §4.10, §6.6) ----
+
+   Both themes already meet WCAG AA in every pair a component can produce, and `tokens.test.ts` asserts it.
+   This goes beyond it, for a member who wants it whether or not their device says so — which is why it is
+   `data-contrast`, written from the preference, rather than an `@media (prefers-contrast: more)` block: the
+   `system` setting resolves that query in JavaScript (src/lib/theme.ts), the same way `system` resolves the
+   dark query, so the CSS carries no preference media query for colour at all and §6.2's rule holds.
+
+   Every value here is *strictly higher contrast* than the one it overrides — that is a test in
+   `tokens.test.ts`, not a claim, because a "higher contrast" mode that merely shuffled greys would be worse
+   than not offering one. Surfaces are pushed apart as well as ink darkened: at these text ratios the layering
+   is the thing that goes first, and a card you cannot find the edge of is its own accessibility problem. */
+:root[data-contrast='high'] {
+  --bg: #eceef1;
+  --surface: #ffffff;
+  --raised: #dfe2e7;
+  --sunken: #d5d9e0;
+
+  --text: #000000;
+  --text-secondary: #26272b;
+  --text-muted: #3a3c42;
+
+  /* A hairline at 2.69:1 rather than 1.41:1. Still decorative by 1.4.11's definition, but a table whose
+     rows run together is what this mode exists to fix. */
+  --border: #9a9ea6;
+  --border-strong: #4a4c52;
+
+  --accent: #045c40;
+  --accent-hover: #034a33;
+  --accent-pressed: #023626;
+  --accent-tint: #e2f2ea;
+  --accent-tint-border: #8dc7ac;
+  --accent-on: #ffffff;
+
+  --success: #045c40;
+  --success-tint: #e2f2ea;
+  --warning: #6b4600;
+  --warning-tint: #fbf0da;
+  --danger: #97160e;
+  --danger-tint: #fce8e6;
+  --danger-on: #ffffff;
+  --info: #10457c;
+  --info-tint: #e4edf8;
+
+  --scrim: rgba(0, 0, 0, 0.62);
+  --overlay-subtle: rgba(0, 0, 0, 0.1);
+}
+
+/* Both attributes, because dark high contrast is its own designed palette rather than the light one inverted
+   — the same argument §6.2 makes for dark itself. The selector has to be more specific than the plain dark
+   block above it, which is why it names both and why it comes last. */
+:root[data-theme='dark'][data-contrast='high'] {
+  --bg: #000000;
+  --surface: #0d0f12;
+  --raised: #1a1d22;
+  --sunken: #05070a;
+
+  --text: #ffffff;
+  --text-secondary: #d3d7dd;
+  --text-muted: #b6b9c0;
+
+  --border: #3a3e45;
+  --border-strong: #8b8e95;
+
+  --accent: #5fdaa6;
+  --accent-hover: #7ee5b8;
+  --accent-pressed: #46c48f;
+  --accent-tint: #08251a;
+  --accent-tint-border: #2c5c44;
+  --accent-on: #00120a;
+
+  --success: #5fdaa6;
+  --success-tint: #08251a;
+  --warning: #f0bd68;
+  --warning-tint: #2e2415;
+  --danger: #ff9086;
+  --danger-tint: #2e1815;
+  --danger-on: #2a0b08;
+  --info: #8fbdf2;
+  --info-tint: #10222f;
+
+  --scrim: rgba(0, 0, 0, 0.78);
+  --overlay-subtle: rgba(255, 255, 255, 0.12);
 }

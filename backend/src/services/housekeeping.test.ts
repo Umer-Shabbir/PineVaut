@@ -85,7 +85,7 @@ async function addAccount(status: 'active' | 'revoked' | 'error' = 'active'): Pr
   return row.id;
 }
 
-async function addFile(state: 'pending' | 'ready', createdAt?: Date): Promise<string> {
+async function addFile(state: 'pending' | 'ready' | 'error', createdAt?: Date): Promise<string> {
   const [node] = await db
     .insert(nodes)
     .values({
@@ -313,10 +313,45 @@ describe('token-expiry check — ARCHITECTURE.md §5, §8', () => {
 
     await db.delete(googleAccounts).where(eq(googleAccounts.id, errored));
   });
+
+  /**
+   * A stored token that will not decrypt (ARCHITECTURE.md §8 `token-check`, §6 "Rotating the master key").
+   *
+   * *This counted as `inconclusive` until 2026-07-29*, on the reasoning that a local key problem says nothing
+   * about the grant — which was right about the cause and wrong about the consequence. The Drive stayed
+   * `active`, so the allocator kept choosing it, and **every** upload in the household failed indefinitely
+   * with a GCM error in the log. The job whose whole purpose is that a broken Drive surfaces on the Accounts
+   * page rather than inside a member's failed upload was the thing holding it open.
+   */
+  it('marks a Drive whose stored token cannot be opened, instead of calling it inconclusive', async () => {
+    const unreadable = await addAccount();
+    // A well-formed envelope under the active label that this key did not seal — the exact shape a replaced
+    // `MASTER_ENCRYPTION_KEY` leaves behind on every row written before the swap.
+    await db
+      .update(googleAccounts)
+      .set({ refreshTokenEncrypted: `k1.${Buffer.alloc(64, 7).toString('base64')}` })
+      .where(eq(googleAccounts.id, unreadable));
+    checkGrant.mockResolvedValue('ok');
+
+    const report = await accountLinks.checkAccountGrants();
+
+    const [row] = await db
+      .select({ status: googleAccounts.status })
+      .from(googleAccounts)
+      .where(eq(googleAccounts.id, unreadable));
+    // `revoked` is what the Accounts screen shows as "permission expired", and re-consent — the button it
+    // offers — really is the remedy: a renewal rewrites both tokens under the key that is current now.
+    expect(row.status).toBe('revoked');
+    expect(report.lapsed).toBeGreaterThanOrEqual(1);
+    // Google was never asked about this one; there was nothing to ask with.
+    expect(checkGrant).not.toHaveBeenCalledWith(expect.stringContaining('AAAA'));
+
+    await db.delete(googleAccounts).where(eq(googleAccounts.id, unreadable));
+  });
 });
 
 describe('abandoned-reservation sweep — ARCHITECTURE.md §8', () => {
-  it('fails a pending reservation whose transfer never finished, freeing the allowance', async () => {
+  it('removes a pending reservation whose transfer never finished, keeping only the reason', async () => {
     const stale = await addFile('pending', new Date(Date.now() - 48 * 60 * 60 * 1000));
     const [job] = await db
       .insert(jobs)
@@ -326,13 +361,27 @@ describe('abandoned-reservation sweep — ARCHITECTURE.md §8', () => {
     const released = await uploadService.sweepAbandonedUploads();
 
     expect(released).toBeGreaterThanOrEqual(1);
-    // `error`, not deleted: excluded from the used-bytes sum so the allowance comes back, but still
-    // visible to the member with a reason (Screens.md Screen 6).
-    const [node] = await db.select({ state: nodes.state }).from(nodes).where(eq(nodes.id, stale));
-    expect(node.state).toBe('error');
-    const [jobRow] = await db.select({ status: jobs.status, error: jobs.error }).from(jobs).where(eq(jobs.id, job.id));
+    // *This asserted `state === 'error'` until 2026-07-29.* Nothing about a file the vault does not have is
+    // kept now (ARCHITECTURE.md §3 "Write") — the row went from freeing the allowance by being excluded
+    // from the used-bytes sum to freeing it by not existing.
+    expect(await db.select({ state: nodes.state }).from(nodes).where(eq(nodes.id, stale))).toHaveLength(0);
+    // What survives is the failure, not the file: a reason, and a row that names no node.
+    const [jobRow] = await db
+      .select({ status: jobs.status, error: jobs.error, nodeId: jobs.nodeId })
+      .from(jobs)
+      .where(eq(jobs.id, job.id));
     expect(jobRow.status).toBe('failed');
     expect(jobRow.error).toMatch(/didn't finish/);
+    expect(jobRow.nodeId).toBeNull();
+  });
+
+  it('clears an `error` row left over from before failures stopped leaving one', async () => {
+    const leftover = await addFile('error');
+
+    await uploadService.sweepAbandonedUploads();
+
+    // The converger for a database migrated across that change: each leftover row still occupies a name.
+    expect(await db.select({ state: nodes.state }).from(nodes).where(eq(nodes.id, leftover))).toHaveLength(0);
   });
 
   it('leaves a reservation that is still within its window alone', async () => {

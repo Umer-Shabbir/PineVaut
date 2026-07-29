@@ -16,6 +16,7 @@ import { and, asc, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm';
 import { db } from '@/db';
 import { nodes, spaces } from '@/db/schema';
 import { ConflictError, NotFoundError } from '@/lib/errors';
+import { clearDefaultSpacePreference } from '@/services/preferences';
 import { getAppUser, getUsedBytes } from '@/services/users';
 
 export type SpaceRow = typeof spaces.$inferSelect;
@@ -202,6 +203,10 @@ export async function deleteSpace(ownerUserId: string, spaceId: string): Promise
   }
 
   await db.delete(spaces).where(eq(spaces.id, spaceId));
+  // Any member whose file browser was set to open here has to stop pointing at a space that is gone
+  // (DESIGN.md §4.10). `listPreferences` refuses to hand back a stale id anyway, so this is tidiness
+  // rather than correctness — done here because this is the moment the fact changes.
+  await clearDefaultSpacePreference([spaceId]);
   return space;
 }
 

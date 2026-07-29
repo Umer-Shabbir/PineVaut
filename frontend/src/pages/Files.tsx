@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router';
 import { AppShell } from '@/components/AppShell';
 import { FileBrowserToolbar } from '@/components/FileBrowserToolbar';
 import { FileTable, FileTableSkeleton } from '@/components/FileTable';
+import { FileGrid, FileGridSkeleton } from '@/components/FileGrid';
 import { EmptyState } from '@/components/EmptyState';
 import { PageHeader } from '@/components/PageHeader';
 import { UploadDropzone } from '@/components/UploadDropzone';
@@ -19,13 +20,17 @@ import { ToastStack } from '@/components/Toast';
 import { ActivityPanel } from '@/components/ActivityPanel';
 import { useToasts } from '@/lib/useToasts';
 import { useAuthOutletContext } from '@/lib/authContext';
+import { usePreferences } from '@/lib/preferences';
 import { useOnlineStatus } from '@/lib/useOnlineStatus';
 import { indexedDbUploadStore, offlineQueueAvailable } from '@/lib/indexedDbUploadStore';
 import {
   drain as drainOffline,
   enqueue as enqueueOffline,
   forget as forgetOffline,
+  heldFor,
+  mark as markHeld,
   queuedFor,
+  releaseBytes,
 } from '@/lib/offlineUploadQueue';
 import { errorMessage } from '@/lib/errorMessage';
 import { readDroppedContents } from '@/lib/dropEntries';
@@ -41,6 +46,7 @@ import type { Job, JobStatus } from '@/api/jobs';
 import type { BreadcrumbItem, FileNode, SortDirection, SortField } from '@/types/files';
 import type { Space } from '@/types/spaces';
 import type { UploadItem, UploadStatus } from '@/types/upload';
+import type { ViewPreference } from '@/types/preferences';
 import type { ActivityEntry } from '@/types/activity';
 import './Files.css';
 
@@ -114,9 +120,37 @@ export default function Files() {
   const { user } = useAuthOutletContext();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  /**
+   * The member's own preferences (DESIGN.md §4.10). Six of them land on this page: which layout a folder opens
+   * as, how it is sorted, which space it starts in, whether a delete stops to ask, and the two upload
+   * notifications.
+   */
+  const preferences = usePreferences();
 
   const [spaces, setSpaces] = useState<Space[]>([]);
-  const [activeSpaceId, setActiveSpaceId] = useState<string | null>(null);
+  /**
+   * Which space is showing, **derived** rather than stored — and the reason is a race worth stating.
+   *
+   * Three things can name a space and they arrive at different times: an explicit click (immediately), a
+   * `spaceId` in the URL from a search hit's "Show" (on the first render), and the member's own "open in"
+   * preference (a request or two later, `lib/preferences.ts`). Held in state and set from an effect, the
+   * preference would always lose the race on a first visit — the list would settle on the first space before
+   * anything had said which one was wanted, and nothing would move it afterwards. Derived, whichever source is
+   * present wins in this order and a late-arriving preference simply takes effect.
+   *
+   * It also only ever returns a space that is really in the list, which folds in two cases the old code
+   * handled separately: a hand-edited or stale link naming a space that isn't theirs, and the space the member
+   * was looking at being deleted underneath them. Both fall through to their first space rather than to an
+   * empty listing for something that isn't there.
+   */
+  const [selectedSpaceId, setSelectedSpaceId] = useState<string | null>(null);
+  const urlSpaceId = searchParams.get('spaceId');
+  const activeSpaceId = useMemo(() => {
+    for (const candidate of [selectedSpaceId, urlSpaceId, preferences.defaultSpace]) {
+      if (candidate && spaces.some((s) => s.id === candidate)) return candidate;
+    }
+    return spaces[0]?.id ?? null;
+  }, [selectedSpaceId, urlSpaceId, preferences.defaultSpace, spaces]);
   /**
    * Seeded from the URL so a search hit's "Show" lands on the right folder (`pages/Search.tsx`).
    *
@@ -127,8 +161,21 @@ export default function Files() {
   const [currentFolderId, setCurrentFolderId] = useState<string | null>(() => searchParams.get('folderId'));
   const [children, setChildren] = useState<FileNode[]>([]);
   const [breadcrumbItems, setBreadcrumbItems] = useState<BreadcrumbItem[]>([]);
-  const [sortField, setSortField] = useState<SortField>('name');
-  const [sortDirection, setSortDirection] = useState<SortDirection>('asc');
+  /**
+   * Sort and layout, derived from the preference until the member says otherwise — the same pattern as
+   * `activeSpaceId` above, and for the same reason: the preference arrives a request after the first render,
+   * so a `useState` seeded from it would be seeded from the *default* and never corrected.
+   *
+   * The override is what makes "default" mean default rather than mandatory. Clicking a column or the layout
+   * toggle sets it for this visit; the preference decides what the next visit opens as. Which is why the
+   * toolbar's toggle deliberately does not write the preference back — glancing at the grid once should not
+   * change how every folder opens from then on.
+   */
+  const [sortOverride, setSortOverride] = useState<{ field: SortField; direction: SortDirection } | null>(null);
+  const [viewOverride, setViewOverride] = useState<ViewPreference | null>(null);
+  const sortField = sortOverride?.field ?? preferences.defaultSortField;
+  const sortDirection = sortOverride?.direction ?? preferences.defaultSortDirection;
+  const view = viewOverride ?? preferences.defaultView;
   const [filterValue, setFilterValue] = useState('');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
@@ -163,16 +210,6 @@ export default function Files() {
   const filesByUploadIdRef = useRef<Map<string, File>>(new Map());
   const handlesByUploadIdRef = useRef<Map<string, UploadHandle>>(new Map());
   const jobIdByUploadIdRef = useRef<Map<string, string>>(new Map());
-  /**
-   * The node the server reserved for each upload, so a row that failed can take its `error` row with it when
-   * the member removes it (`nodesApi.discardFailedUpload`).
-   *
-   * Without this, "Remove" cleared the tray row and left the failed node in the folder — where it is visible
-   * as "Didn't finish" and, more to the point, still holding the *name*. The member would then have to find
-   * and delete it before the same file could be uploaded again, which is the opposite of what a Remove beside
-   * a Retry is offering.
-   */
-  const nodeIdByUploadIdRef = useRef<Map<string, string>>(new Map());
   const hiddenInputRef = useRef<HTMLInputElement>(null);
   /**
    * A second hidden input carrying `webkitdirectory`, because that attribute cannot be toggled usefully on
@@ -206,18 +243,13 @@ export default function Files() {
   }, []);
 
   // The member always has at least one space (the backend guarantees it), so the first load can
-  // settle on one without an intermediate "pick a space" state.
+  // settle on one without an intermediate "pick a space" state. Which one is worked out by `activeSpaceId`
+  // above rather than here — this effect only has to fetch the list.
   useEffect(() => {
     let cancelled = false;
     async function loadSpaces() {
       try {
-        const list = await refreshSpaces();
-        if (cancelled) return;
-        // A `spaceId` in the URL wins, but only if it is really one of theirs — a stale or hand-edited link
-        // should land on their first space rather than on an empty listing for a space that isn't there.
-        const requested = searchParams.get('spaceId');
-        const valid = requested && list.some((s) => s.id === requested) ? requested : null;
-        setActiveSpaceId((current) => current ?? valid ?? list[0]?.id ?? null);
+        await refreshSpaces();
       } catch {
         if (!cancelled) setLoadState('error');
       }
@@ -226,7 +258,7 @@ export default function Files() {
     return () => {
       cancelled = true;
     };
-  }, [refreshSpaces, searchParams]);
+  }, [refreshSpaces]);
 
   // Loads the current folder's children + breadcrumb from the real API (/api/nodes) whenever the
   // space or folder changes, or a mutation asks for a refresh via reloadToken.
@@ -266,6 +298,15 @@ export default function Files() {
         .listJobs()
         .then((jobs: Job[]) => {
           let anyFinished = false;
+          /**
+           * What to say about it, collected here and announced after the state update rather than inside it
+           * (DESIGN.md §4.10 "Notifications"). Inside the updater it would fire twice under StrictMode's
+           * double-invoked render, which is exactly the class of bug a toast makes visible.
+           *
+           * The tray and the activity panel report every one of these regardless — this is only about whether
+           * it also interrupts, which is what the preference is worded as.
+           */
+          const announce: { text: string; danger: boolean }[] = [];
           setUploads((prev) => {
             let changed = false;
             const next = prev.map((u) => {
@@ -276,12 +317,39 @@ export default function Files() {
               if (status === u.status) return u;
               changed = true;
               if (status === 'finished' || status === 'failed') anyFinished = true;
+              /**
+               * The holding area is settled here as well as the tray, because these two outcomes are where an
+               * upload stops being unfinished. A finished one is forgotten outright; a failed one keeps its
+               * entry so a reload still reports it, which is the whole reason the server no longer keeps a row
+               * for the file (ARCHITECTURE.md §3 "Write").
+               */
+              if (status === 'finished') {
+                void forgetOffline(indexedDbUploadStore, u.id).catch(() => {});
+              } else if (status === 'failed') {
+                void markHeld(indexedDbUploadStore, u.id, {
+                  phase: 'failed',
+                  errorMessage: job.error ?? undefined,
+                }).catch(() => {});
+              }
+              if (status === 'finished' && preferences.notifyUploadFinished === 'toast') {
+                announce.push({ text: `"${u.name}" is safely stored.`, danger: false });
+              }
+              if (status === 'failed' && preferences.notifyUploadFailed === 'toast') {
+                announce.push({
+                  // "Nothing was stored" rather than "retry it from the activity panel": a failed upload leaves
+                  // no file behind at all now (ARCHITECTURE.md §3 "Write"), and whether it can be sent again
+                  // from here depends on whether this browser still has the bytes.
+                  text: `"${u.name}" didn't finish, and nothing was stored. The tray says why.`,
+                  danger: true,
+                });
+              }
               return { ...u, status, errorMessage: job.error ?? undefined, updatedAt: job.updatedAt };
             });
             // Returning `prev` unchanged keeps this effect (and its interval) from restarting on
             // every poll, which a fresh array reference would otherwise trigger.
             return changed ? next : prev;
           });
+          for (const item of announce) showToast(item.text, item.danger ? 'danger' : 'success');
           if (anyFinished) {
             setReloadToken((t) => t + 1);
             void refreshSpaces().catch(() => {});
@@ -292,13 +360,72 @@ export default function Files() {
         });
     }, 4000);
     return () => window.clearInterval(interval);
-  }, [uploads, refreshSpaces]);
+  }, [uploads, refreshSpaces, showToast, preferences.notifyUploadFinished, preferences.notifyUploadFailed]);
+
+  /**
+   * The near-allowance note (DESIGN.md §4.10).
+   *
+   * Fires at the same 85% the allowance bar turns amber at (`components/QuotaBar.tsx`) rather than introducing
+   * a threshold of its own — a notification arriving at a different point from the bar changing colour would
+   * make two signals out of one fact.
+   *
+   * Once per crossing, not once per render: the ref is what stops an upload finishing every few seconds from
+   * producing a queue of identical toasts, and clearing it on the way back down is what lets the note happen
+   * again after the member frees some room. "One-off" is what the preference's help text promises.
+   */
+  const nearQuotaAnnouncedRef = useRef(false);
+  useEffect(() => {
+    if (preferences.notifyNearQuota === 'off' || quotaBytes <= 0) return;
+    const ratio = usedBytes / quotaBytes;
+    if (ratio < 0.85) {
+      nearQuotaAnnouncedRef.current = false;
+      return;
+    }
+    if (nearQuotaAnnouncedRef.current) return;
+    nearQuotaAnnouncedRef.current = true;
+    showToast(
+      ratio >= 1
+        ? `You have used all ${formatBytes(quotaBytes)} of your allowance. Delete something, or empty your trash, to make room.`
+        : `You have used ${Math.round(ratio * 100)}% of your ${formatBytes(quotaBytes)} allowance.`,
+      // `neutral` at 85%, not `danger`: DESIGN.md §5 asks quota to be "visible, not punitive", and nothing has
+      // gone wrong yet. At or over the limit it genuinely has, and the toast says what to do about it.
+      ratio >= 1 ? 'danger' : 'neutral',
+    );
+  }, [usedBytes, quotaBytes, preferences.notifyNearQuota, showToast]);
 
   function patchUpload(uploadId: string, changes: Partial<UploadItem>) {
     setUploads((prev) =>
       prev.map((u) => (u.id === uploadId ? { ...u, ...changes, updatedAt: new Date().toISOString() } : u)),
     );
   }
+
+  /**
+   * Writes one unfinished upload into this browser's holding area, so a reload can pick it up again
+   * (`lib/offlineUploadQueue.ts`, DESIGN.md §4.3).
+   *
+   * Best-effort throughout, and that is deliberate rather than lazy: this is a *safety net* over an upload
+   * that is about to start anyway. A browser with no IndexedDB, or one that refuses the write because the
+   * disk is full, should still be able to upload the file — it just won't survive a refresh. The offline
+   * path is the one case where the write is load-bearing, and it reports its own failure below, because
+   * there the entry is the only thing that would ever send the file.
+   */
+  const holdUpload = useCallback(
+    (item: { id: string; name: string; file: File; spaceId: string; parentId: string | null }, onConflict: uploadApi.UploadConflictPolicy) => {
+      if (!offlineQueueAvailable()) return;
+      void enqueueOffline(indexedDbUploadStore, {
+        id: item.id,
+        file: item.file,
+        name: item.name,
+        spaceId: item.spaceId,
+        parentId: item.parentId,
+        ownerUserId: user.id,
+        queuedAt: Date.now(),
+        phase: 'sending',
+        onConflict,
+      }).catch(() => {});
+    },
+    [user.id],
+  );
 
   /**
    * Starts one transfer and settles when the server has taken the bytes (or refused them).
@@ -310,6 +437,9 @@ export default function Files() {
    *
    * `parentId` is a parameter rather than closed over: a queued upload carries the folder it was chosen
    * in, which may not be the folder being viewed when the connection returns.
+   *
+   * Every state change is mirrored into the holding area as well as into the tray, because after a reload
+   * that mirror *is* the tray (see the restore effect below).
    */
   const startTransfer = useCallback(
     (
@@ -318,6 +448,7 @@ export default function Files() {
       spaceId: string,
       parentId: string | null,
       onConflict: uploadApi.UploadConflictPolicy = 'reject',
+      resume = false,
     ): Promise<void> =>
       new Promise<void>((resolve, reject) => {
         const handle = uploadApi.startUpload({
@@ -325,6 +456,7 @@ export default function Files() {
           spaceId,
           parentId,
           onConflict,
+          resume,
           onProgress: (sent, total) => {
             setUploads((prev) =>
               prev.map((u) =>
@@ -334,12 +466,15 @@ export default function Files() {
               ),
             );
           },
-          onAccepted: ({ nodeId, jobId }) => {
-            jobIdByUploadIdRef.current.set(uploadId, jobId);
-            nodeIdByUploadIdRef.current.set(uploadId, nodeId);
-            // Bytes are in; the server takes over from here. The phase changes, the bar goes
-            // indeterminate, and the folder gains a `pending` row.
-            patchUpload(uploadId, { status: 'working', progress: 100 });
+          onAccepted: (accepted) => {
+            if (accepted) jobIdByUploadIdRef.current.set(uploadId, accepted.jobId);
+            // The bytes are in, so the local copy has nothing left to do — a resume has nothing to send —
+            // and it stops occupying the member's disk while the pool does its work.
+            void releaseBytes(indexedDbUploadStore, uploadId, accepted?.jobId).catch(() => {});
+            filesByUploadIdRef.current.delete(uploadId);
+            // The server takes over from here. The phase changes, the bar goes indeterminate, and the
+            // folder gains a `pending` row.
+            patchUpload(uploadId, { status: 'working', progress: 100, retryable: false });
             setReloadToken((t) => t + 1);
             void refreshSpaces().catch(() => {});
             resolve();
@@ -364,6 +499,23 @@ export default function Files() {
               });
             } else {
               patchUpload(uploadId, { status: 'failed', errorMessage: refusal.message });
+            }
+            /**
+             * A refusal and an unanswered question are **not** carried across a reload; a failure is.
+             *
+             * Both of the first two are answered before a byte is accepted, so the server is holding
+             * nothing, and both are questions put to the person who is sitting there — restoring
+             * "something of that name is already here" hours later, with the file still on their own disk
+             * to drop again, would be picking up a conversation nobody is having. A failure is different:
+             * it happened *to* them, possibly while the tab was shut, and this product has no email.
+             */
+            if (refusal.code === 'QUOTA_EXCEEDED' || refusal.code === 'NAME_TAKEN') {
+              void forgetOffline(indexedDbUploadStore, uploadId).catch(() => {});
+            } else {
+              void markHeld(indexedDbUploadStore, uploadId, {
+                phase: 'failed',
+                errorMessage: refusal.message,
+              }).catch(() => {});
             }
             reject(new Error(refusal.message));
           },
@@ -416,12 +568,14 @@ export default function Files() {
           return;
         }
 
+        // Held before it starts, so a refresh a second later still finds it (DESIGN.md §4.3).
+        holdUpload({ id, name: file.name, file, spaceId: activeSpaceId, parentId: currentFolderId }, 'reject');
         // The tray already reports the outcome via onFailed; this catch only stops the rejection from
         // floating (AGENTS.md §7).
         void startTransfer(id, file, activeSpaceId, currentFolderId).catch(() => {});
       });
     },
-    [activeSpaceId, currentFolderId, online, startTransfer, user.id],
+    [activeSpaceId, currentFolderId, holdUpload, online, startTransfer, user.id],
   );
 
   /**
@@ -468,6 +622,9 @@ export default function Files() {
 
         for (const file of directoryFiles) {
           const id = crypto.randomUUID();
+          // The path, not just the name: in a tray of forty photos called `IMG_0431.jpg`, the folder is
+          // the only thing that tells them apart.
+          const name = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
           filesByUploadIdRef.current.set(id, file);
           spaceByUploadIdRef.current.set(id, activeSpaceId);
           parentByUploadIdRef.current.set(id, parentId);
@@ -475,23 +632,102 @@ export default function Files() {
             ...prev,
             {
               id,
-              // The path, not just the name: in a tray of forty photos called `IMG_0431.jpg`, the folder is
-              // the only thing that tells them apart.
-              name: (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name,
+              name,
               sizeBytes: file.size,
               status: 'uploading',
               progress: 0,
               updatedAt: new Date().toISOString(),
             },
           ]);
+          // The path is carried into the holding area too, because `file.name` cannot give it back and a
+          // restored row labelled `IMG_0431.jpg` would be indistinguishable from thirty-nine others.
+          holdUpload({ id, name, file, spaceId: activeSpaceId, parentId }, 'reject');
           void startTransfer(id, file, activeSpaceId, parentId).catch(() => {});
         }
       }
 
       setReloadToken((t) => t + 1);
     },
-    [activeSpaceId, currentFolderId, showToast, startTransfer],
+    [activeSpaceId, currentFolderId, holdUpload, showToast, startTransfer],
   );
+
+  /**
+   * **Puts back the uploads a reload interrupted** (DESIGN.md §4.3, `lib/offlineUploadQueue.ts`).
+   *
+   * Until this existed, an upload lived only in React state and in a `Map<string, File>` held in a ref, so
+   * a refresh — mis-clicked, or a crash, or a navigation away and back — destroyed the transfer, cleared
+   * the tray as if nothing had been happening, and left the reservation on the server to be swept a day
+   * later. Nothing in the product said the upload was gone.
+   *
+   * What is done about each entry depends only on its phase, and the three answers are genuinely different:
+   * a transfer that was running is **resumed** from the offset the server already has; one whose bytes had
+   * all arrived is only **followed**, because re-sending it would store the file twice; and one that failed
+   * is **shown**, because this product has no email and the tray is the only place anybody finds out.
+   *
+   * Runs once per member rather than on every render — the ref, not the dependency list, is what guarantees
+   * that, because `startTransfer` is a new identity whenever `refreshSpaces` is. Resuming an upload twice
+   * would be two tus sessions writing to one reservation.
+   */
+  const restoredRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!offlineQueueAvailable() || restoredRef.current === user.id) return;
+    restoredRef.current = user.id;
+    let cancelled = false;
+
+    async function restore() {
+      const held = await heldFor(indexedDbUploadStore, user.id).catch(() => []);
+      // `offline` entries are the drain effect's business below; sending them is a matter of connectivity
+      // rather than of restoring anything.
+      const interrupted = held.filter((entry) => entry.phase !== 'offline');
+      if (cancelled || interrupted.length === 0) return;
+
+      setUploads((prev) => {
+        const known = new Set(prev.map((u) => u.id));
+        const rows: UploadItem[] = interrupted
+          .filter((entry) => !known.has(entry.id))
+          .map((entry) => ({
+            id: entry.id,
+            name: entry.name,
+            sizeBytes: entry.sizeBytes,
+            status: entry.phase === 'failed' ? 'failed' : entry.phase === 'sending' ? 'uploading' : 'working',
+            // A resumed transfer reports its real offset on its first progress event; starting the bar at
+            // zero for that moment is honest, where guessing a percentage would not be.
+            progress: entry.phase === 'handed-over' ? 100 : 0,
+            errorMessage: entry.errorMessage,
+            // Retry needs the bytes, and they are given back at hand-over. A button that cannot do what it
+            // says is worse than no button (Screens.md Screen 6's argument for the batch controls).
+            retryable: entry.bytesHeld !== false,
+            updatedAt: new Date(entry.queuedAt).toISOString(),
+          }));
+        return rows.length > 0 ? [...prev, ...rows] : prev;
+      });
+      setTrayCollapsed(false);
+
+      for (const entry of interrupted) {
+        if (cancelled) return;
+        spaceByUploadIdRef.current.set(entry.id, entry.spaceId);
+        parentByUploadIdRef.current.set(entry.id, entry.parentId);
+        // Deliberately not registered when the bytes have been given back: the placeholder is a real `File`
+        // of zero length, and handing that to a retry would upload an empty file over a good one.
+        if (entry.bytesHeld !== false) filesByUploadIdRef.current.set(entry.id, entry.file);
+
+        if (entry.phase === 'handed-over') {
+          if (entry.jobId) jobIdByUploadIdRef.current.set(entry.id, entry.jobId);
+          continue;
+        }
+        if (entry.phase === 'failed') continue;
+
+        await startTransfer(entry.id, entry.file, entry.spaceId, entry.parentId, entry.onConflict, true).catch(
+          () => {},
+        );
+      }
+    }
+
+    void restore().catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [startTransfer, user.id]);
 
   /**
    * Sends whatever this member has queued while offline, and reports what became of it.
@@ -612,40 +848,27 @@ export default function Files() {
     patchUpload(id, { status: 'uploading' });
   }
 
+  /**
+   * Removes a row from the tray, and with it whatever that row was still holding.
+   *
+   * *There used to be a third thing to clean up here* — an `error` node the server left behind for a failed
+   * upload, which "Remove" had to delete or the reminder would go and the thing it reminded them about would
+   * stay, sitting in the folder holding the name. A failed upload leaves no node now (ARCHITECTURE.md §3
+   * "Write"), so the only server-side state a row can hold is a live reservation, and terminating the
+   * transfer is what gives that back.
+   */
   function handleCancelUpload(id: string) {
     // Terminating tells the server to release the allowance it reserved, so a cancelled upload
     // doesn't keep charging the member for bytes that never arrived.
     void handlesByUploadIdRef.current.get(id)?.cancel().catch(() => {});
 
-    /**
-     * A row the *server* failed leaves an `error` node behind on purpose, so the member can find out
-     * (`ARCHITECTURE.md` §3). Removing the row from the tray therefore has to take that node with it, or
-     * "Remove" would clear the reminder and leave the thing it was reminding them about — still visible in
-     * the folder, and still holding the name.
-     *
-     * Only for a row that actually failed: a cancel mid-transfer is handled by the tus `DELETE` above, which
-     * releases the reservation, and there is no `error` node to discard.
-     */
-    const failedNodeId = uploads.find((u) => u.id === id)?.status === 'failed'
-      ? nodeIdByUploadIdRef.current.get(id)
-      : undefined;
-    if (failedNodeId) {
-      void nodesApi
-        .discardFailedUpload(failedNodeId)
-        .then(() => setReloadToken((t) => t + 1))
-        // Best-effort: the row is going either way, and the node is visible in the folder where it can be
-        // deleted the ordinary way. Worth no interruption.
-        .catch(() => {});
-    }
-
     handlesByUploadIdRef.current.delete(id);
     filesByUploadIdRef.current.delete(id);
     jobIdByUploadIdRef.current.delete(id);
-    nodeIdByUploadIdRef.current.delete(id);
     spaceByUploadIdRef.current.delete(id);
     parentByUploadIdRef.current.delete(id);
-    // Also drop it from the offline queue, or cancelling a file that was waiting for a connection would
-    // only remove the row and the file would still go up on the next reconnect.
+    // And out of the holding area, or a reload would put back an upload the member has just stopped —
+    // which is also what stops a cancelled offline entry going up on the next reconnect.
     void forgetOffline(indexedDbUploadStore, id).catch(() => {});
     setUploads((prev) => prev.filter((u) => u.id !== id));
     void refreshSpaces().catch(() => {});
@@ -656,12 +879,17 @@ export default function Files() {
     const spaceId = spaceByUploadIdRef.current.get(id) ?? activeSpaceId;
     if (!file || !spaceId) return;
     const parentId = parentByUploadIdRef.current.get(id) ?? currentFolderId;
+    const name = uploads.find((u) => u.id === id)?.name ?? file.name;
     patchUpload(id, {
       status: 'uploading',
       progress: 0,
       errorMessage: undefined,
       existingIsFile: undefined,
+      retryable: true,
     });
+    // Re-held rather than patched: a refusal or an unanswered question is dropped from the holding area
+    // when it happens, so by the time one of them is answered there may be no entry to move.
+    holdUpload({ id, name, file, spaceId, parentId }, onConflict);
     void startTransfer(id, file, spaceId, parentId, onConflict).catch(() => {});
   }
 
@@ -694,7 +922,7 @@ export default function Files() {
   }
 
   function handleRetryAllFailed() {
-    uploads.filter((u) => u.status === 'failed').forEach((u) => handleRetryUpload(u.id));
+    uploads.filter((u) => u.status === 'failed' && u.retryable !== false).forEach((u) => handleRetryUpload(u.id));
   }
 
   /**
@@ -773,7 +1001,15 @@ export default function Files() {
           case 'finished':
             return { id: u.id, fileName: u.name, phase: 'finished', statusLabel: 'Done', updatedAt };
           case 'failed':
-            return { id: u.id, fileName: u.name, phase: 'failed', statusLabel: 'Failed', errorMessage: u.errorMessage, updatedAt };
+            return {
+              id: u.id,
+              fileName: u.name,
+              phase: 'failed',
+              statusLabel: 'Failed',
+              errorMessage: u.errorMessage,
+              retryable: u.retryable,
+              updatedAt,
+            };
           case 'waiting':
           default:
             return { id: u.id, fileName: u.name, phase: 'in-progress', statusLabel: 'Waiting to start', updatedAt };
@@ -792,16 +1028,15 @@ export default function Files() {
 
   function handleSelectSpace(spaceId: string) {
     if (spaceId === activeSpaceId) return;
-    setActiveSpaceId(spaceId);
+    setSelectedSpaceId(spaceId);
     goToFolder(null);
   }
 
   function handleHeaderSort(field: SortField) {
     if (field === sortField) {
-      setSortDirection((d) => (d === 'asc' ? 'desc' : 'asc'));
+      setSortOverride({ field, direction: sortDirection === 'asc' ? 'desc' : 'asc' });
     } else {
-      setSortField(field);
-      setSortDirection(defaultDirectionFor(field));
+      setSortOverride({ field, direction: defaultDirectionFor(field) });
     }
   }
 
@@ -828,28 +1063,43 @@ export default function Files() {
     setReloadToken((t) => t + 1);
   }
 
-  async function handleConfirmDelete() {
-    if (!deleteTarget) return;
+  /**
+   * Does the delete. Split out from the dialog's confirm handler because the dialog is now optional
+   * (DESIGN.md §4.10, "Ask before deleting") — with it turned off this is what the button calls directly, and
+   * having one function do the work means the two routes cannot come to mean different things.
+   *
+   * `target` is passed rather than read from state: with no dialog, nothing has been put in state to read.
+   */
+  async function performDelete(target: NonNullable<ActionTarget>) {
     setDialogSubmitting(true);
     setDialogError(null);
     try {
-      if (deleteTarget.kind === 'single') {
-        await nodesApi.deleteNode(deleteTarget.node.id);
+      if (target.kind === 'single') {
+        await nodesApi.deleteNode(target.node.id);
       } else {
-        await nodesApi.bulkDelete(deleteTarget.ids);
+        await nodesApi.bulkDelete(target.ids);
       }
       const label =
-        deleteTarget.kind === 'bulk' ? `Deleted ${deleteTarget.ids.length} items` : `Deleted "${deleteTarget.node.name}"`;
+        target.kind === 'bulk' ? `Deleted ${target.ids.length} items` : `Deleted "${target.node.name}"`;
       setSelectedIds(new Set());
       setDialogSubmitting(false);
       setDeleteTarget(null);
       setReloadToken((t) => t + 1);
       await refreshSpaces().catch(() => []);
-      showToast(label);
+      // The toast carries the undo route in both cases, and it is the *only* feedback when the confirmation
+      // is switched off — which is what makes switching it off reasonable rather than reckless: the trash is
+      // the safeguard (DESIGN.md §4.6), and the member is told where the thing went.
+      showToast(`${label} — you can restore it from Trash.`);
     } catch (err) {
       setDialogSubmitting(false);
       setDialogError(errorMessage(err));
+      if (preferences.confirmBeforeDelete === 'off') showToast(errorMessage(err), 'danger');
     }
+  }
+
+  async function handleConfirmDelete() {
+    if (!deleteTarget) return;
+    await performDelete(deleteTarget);
   }
 
   function handleCancelDelete() {
@@ -858,11 +1108,29 @@ export default function Files() {
     setDialogError(null);
   }
 
+  /**
+   * Whether a delete stops to ask (DESIGN.md §4.10).
+   *
+   * Off is safe **because the trash exists, and only because of that**. §4.6's own words are that "a
+   * confirmation asks you to be sure, where a trash lets you be wrong, and only one of those survives a
+   * mis-click" — so the confirmation is the weaker of the two safeguards, and a member who deletes a lot may
+   * reasonably decline the one that costs a click while keeping the one that recovers the file.
+   *
+   * It governs this act only. Deleting for good and emptying the trash (`pages/Trash.tsx`) always ask,
+   * whatever this is set to: those are the irreversible ones, and a preference that could switch off the last
+   * warning in front of them is exactly the shape of thing ARCHITECTURE.md §11 refuses for `replicaCount`.
+   */
+  const confirmsDeletes = preferences.confirmBeforeDelete !== 'off';
+
   function openDeleteSingle(node: FileNode) {
     setRenameTarget(null);
     setMoveTarget(null);
     setDialogError(null);
     setDeleteDescendantCount(null);
+    if (!confirmsDeletes) {
+      void performDelete({ kind: 'single', node });
+      return;
+    }
     setDeleteTarget({ kind: 'single', node });
     if (node.type === 'folder' && activeSpaceId) {
       void countDescendants(activeSpaceId, node.id).then(setDeleteDescendantCount);
@@ -874,7 +1142,12 @@ export default function Files() {
     setMoveTarget(null);
     setDialogError(null);
     setDeleteDescendantCount(null);
-    setDeleteTarget({ kind: 'bulk', ids: Array.from(selectedIds) });
+    const target: NonNullable<ActionTarget> = { kind: 'bulk', ids: Array.from(selectedIds) };
+    if (!confirmsDeletes) {
+      void performDelete(target);
+      return;
+    }
+    setDeleteTarget(target);
   }
 
   function openRename(node: FileNode) {
@@ -1010,11 +1283,11 @@ export default function Files() {
     setDialogError(null);
     try {
       await spacesApi.deleteSpace(spaceDeleteTarget.id);
-      const remaining = await refreshSpaces();
-      if (spaceDeleteTarget.id === activeSpaceId) {
-        setActiveSpaceId(remaining[0]?.id ?? null);
-        goToFolder(null);
-      }
+      await refreshSpaces();
+      // No need to choose a replacement: `activeSpaceId` only ever returns a space that is really in the
+      // list, so a deleted one falls through to their first automatically. The folder still has to be reset,
+      // because the one being shown belonged to the space that has gone.
+      if (spaceDeleteTarget.id === activeSpaceId) goToFolder(null);
       setDialogSubmitting(false);
       const name = spaceDeleteTarget.name;
       setSpaceDeleteTarget(null);
@@ -1245,17 +1518,16 @@ export default function Files() {
         onSearchEverywhere={() => navigate('/search')}
         sortField={sortField}
         sortDirection={sortDirection}
-        onMobileSortChange={(field, direction) => {
-          setSortField(field);
-          setSortDirection(direction);
-        }}
+        onMobileSortChange={(field, direction) => setSortOverride({ field, direction })}
+        view={view}
+        onViewChange={setViewOverride}
         selectedCount={selectedIds.size}
         onClearSelection={() => setSelectedIds(new Set())}
         onBulkMove={openBulkMove}
         onBulkDelete={openDeleteBulk}
       />
 
-      {loadState === 'loading' && <FileTableSkeleton />}
+      {loadState === 'loading' && (view === 'grid' ? <FileGridSkeleton /> : <FileTableSkeleton />)}
 
       {loadState === 'error' && (
         <EmptyState
@@ -1287,7 +1559,23 @@ export default function Files() {
         </div>
       )}
 
-      {loadState === 'loaded' && visibleRows.length > 0 && (
+      {/* One layout or the other, chosen by the toolbar and defaulted from the preference (DESIGN.md §4.10).
+          The grid carries four actions on the tile and sends the rest to the same bottom sheet the mobile
+          layout uses — reusing it rather than inventing a second overflow menu that would drift from it. */}
+      {loadState === 'loaded' && visibleRows.length > 0 && view === 'grid' && (
+        <FileGrid
+          rows={visibleRows}
+          selectedIds={selectedIds}
+          onToggleSelect={handleToggleSelect}
+          onOpenFolder={goToFolder}
+          onDownload={handleDownload}
+          onPreview={(node) => setPreviewNodeId(node.id)}
+          canPreview={canPreview}
+          onOpenActions={setMobileActionNode}
+        />
+      )}
+
+      {loadState === 'loaded' && visibleRows.length > 0 && view === 'table' && (
         <FileTable
           rows={visibleRows}
           sortField={sortField}

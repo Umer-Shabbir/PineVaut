@@ -10,7 +10,10 @@ import {
   drain,
   enqueue,
   forget,
+  heldFor,
+  mark,
   queuedFor,
+  releaseBytes,
   forgetQueuedUploads,
   type QueuedUpload,
   type UploadQueueStore,
@@ -42,6 +45,20 @@ function memoryStore(): UploadQueueStore & { entries: Map<string, QueuedUpload> 
 /** A stand-in for a File — the queue only ever passes it through to the sender. */
 function fileNamed(name: string): File {
   return { name, size: 1024, type: 'application/octet-stream' } as unknown as File;
+}
+
+/** One unfinished upload in a phase other than `offline` — what a reload has to put back. */
+async function hold(id: string, phase: QueuedUpload['phase'], name = `${id}.bin`) {
+  return enqueue(store, {
+    id,
+    file: fileNamed(name),
+    name,
+    spaceId: 'space-1',
+    parentId: null,
+    ownerUserId: RIN,
+    queuedAt: 100,
+    phase,
+  });
 }
 
 let store: ReturnType<typeof memoryStore>;
@@ -92,6 +109,113 @@ describe('queueing', () => {
     await forget(store, 'u1');
 
     expect(await queuedFor(store, RIN)).toHaveLength(0);
+  });
+});
+
+/**
+ * The phases a reload reads (Architecture.md §2, DESIGN.md §4.3).
+ *
+ * The property worth pinning is the *separation*: `drain` sends things, and it must never be handed an
+ * upload whose bytes the server already has. Getting that wrong stores a file twice and reserves the
+ * member's allowance twice with it, and nothing in the UI would say so.
+ */
+describe('holding an upload across a reload', () => {
+  it('keeps every unfinished upload, whatever phase it is in', async () => {
+    await add('waiting', RIN, 100);
+    await hold('mid-transfer', 'sending');
+    await hold('server-side', 'handed-over');
+    await hold('broken', 'failed');
+
+    expect((await heldFor(store, RIN)).map((e) => e.phase).sort()).toEqual([
+      'failed',
+      'handed-over',
+      'offline',
+      'sending',
+    ]);
+  });
+
+  it('offers only the offline ones for sending, so nothing is uploaded twice', async () => {
+    await add('waiting', RIN, 100);
+    await hold('mid-transfer', 'sending');
+    await hold('server-side', 'handed-over');
+    const send = vi.fn(async () => {});
+
+    expect((await queuedFor(store, RIN)).map((e) => e.id)).toEqual(['waiting']);
+    await drain(store, RIN, send);
+    expect(send).toHaveBeenCalledTimes(1);
+    // The two it left alone are still held — a reload resumes or follows them; draining is not their path.
+    expect(store.entries.has('mid-transfer')).toBe(true);
+    expect(store.entries.has('server-side')).toBe(true);
+  });
+
+  it("never puts back another member's uploads", async () => {
+    await hold('mine', 'sending');
+    await enqueue(store, {
+      id: 'theirs',
+      file: fileNamed('theirs.bin'),
+      spaceId: 'space-1',
+      parentId: null,
+      ownerUserId: ADA,
+      queuedAt: 100,
+      phase: 'sending',
+    });
+
+    // A household browser holds whoever was signed in before. Resuming their transfer under this session
+    // would file the bytes in the wrong person's vault, and showing the row would show their file names.
+    expect((await heldFor(store, RIN)).map((e) => e.id)).toEqual(['mine']);
+  });
+
+  it('moves one to another phase in place', async () => {
+    await hold('u1', 'sending');
+
+    await mark(store, 'u1', { phase: 'failed', errorMessage: 'The pool had nowhere to put it.' });
+
+    const [entry] = await heldFor(store, RIN);
+    expect(entry.phase).toBe('failed');
+    expect(entry.errorMessage).toBe('The pool had nowhere to put it.');
+  });
+
+  it('does not resurrect an entry the member has already cancelled', async () => {
+    await mark(store, 'never-existed', { phase: 'failed' });
+    expect(store.entries.size).toBe(0);
+  });
+
+  it('gives the bytes back at hand-over while keeping what the row displays', async () => {
+    await hold('u1', 'sending', 'Holiday/2024/IMG_0431.jpg');
+
+    await releaseBytes(store, 'u1', 'job-7');
+
+    const [entry] = await heldFor(store, RIN);
+    expect(entry.phase).toBe('handed-over');
+    expect(entry.jobId).toBe('job-7');
+    // The member's plaintext bytes stop occupying their disk the moment a resume could no longer use them.
+    expect(entry.bytesHeld).toBe(false);
+    expect(entry.file.size).toBe(0);
+    // And the row still reads correctly, which is why the size and the path are recorded rather than read
+    // off the file.
+    expect(entry.sizeBytes).toBe(1024);
+    expect(entry.name).toBe('Holiday/2024/IMG_0431.jpg');
+  });
+
+  it('reads an entry written before phases existed as one waiting for a connection', async () => {
+    // This store is one browser's own IndexedDB, so there is nothing to migrate — only to read correctly.
+    store.entries.set('legacy', {
+      id: 'legacy',
+      file: fileNamed('old.bin'),
+      spaceId: 'space-1',
+      parentId: null,
+      ownerUserId: RIN,
+      queuedAt: 1,
+      attempts: 0,
+    } as unknown as QueuedUpload);
+
+    const [entry] = await heldFor(store, RIN);
+    expect(entry.phase).toBe('offline');
+    expect(entry.name).toBe('old.bin');
+    expect(entry.sizeBytes).toBe(1024);
+    expect(entry.onConflict).toBe('reject');
+    expect(entry.bytesHeld).toBe(true);
+    expect((await queuedFor(store, RIN)).map((e) => e.id)).toEqual(['legacy']);
   });
 });
 

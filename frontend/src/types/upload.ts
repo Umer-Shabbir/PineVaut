@@ -51,4 +51,15 @@ export interface UploadItem {
   existingIsFile?: boolean;
   /** ISO timestamp of the last status change — drives the activity panel's relative time (Screens.md Screen 8). */
   updatedAt?: string;
+  /**
+   * Whether Retry can actually do anything for a `failed` row — i.e. whether this browser still holds the
+   * file's bytes.
+   *
+   * Absent means yes, which is every row created in this session. It is false only for a failed upload put
+   * back after a reload whose bytes were already all on the server, because the local copy is given back at
+   * that point (`lib/offlineUploadQueue.ts` `releaseBytes`). Offering a Retry there would offer a button
+   * that cannot work — the same reason Screens.md Screen 6 renders a batch control only when it would do
+   * something.
+   */
+  retryable?: boolean;
 }

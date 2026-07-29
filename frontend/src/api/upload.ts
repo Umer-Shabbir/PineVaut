@@ -58,8 +58,31 @@ export interface StartUploadOptions {
   parentId: string | null;
   /** Omitted means `reject`; the tray passes `replace` only when the member chose it. */
   onConflict?: UploadConflictPolicy;
+  /**
+   * Pick up a transfer this browser already started, rather than beginning a new one.
+   *
+   * Set only when the caller is restoring an upload it had persisted — a page reload, a crash, a tab
+   * closed and reopened (`lib/offlineUploadQueue.ts`). tus keeps the upload URL against the fingerprint
+   * below, so a resume asks the server for its offset and sends the remainder; the alternative is
+   * uploading a large file twice and reserving the member's allowance twice with it.
+   *
+   * **Resuming is not automatic and has to be asked for** — verified against the installed
+   * `tus-js-client@4.3.1` rather than assumed (AGENTS.md §11): `Upload.start()` never consults the URL
+   * storage, and `findPreviousUploads` is the only thing that does. If nothing is found, or the URL the
+   * server had has since gone (its scratch disk is ephemeral — ARCHITECTURE.md §9), tus falls back to
+   * creating a fresh upload on its own, which is the correct thing to do and needs nothing here.
+   */
+  resume?: boolean;
   onProgress: (bytesSent: number, bytesTotal: number) => void;
-  onAccepted: (result: UploadAccepted) => void;
+  /**
+   * The server has all the bytes and is now storing them.
+   *
+   * `null` means it has them but did not say which node and job they became, which happens in exactly one
+   * case: a resumed transfer whose bytes had *already* all arrived before the page went away, so tus
+   * settles on the `HEAD` that discovered the offset rather than on a `PATCH`, and only a `PATCH` carries
+   * our response body. The work is genuinely underway; there is simply nothing to follow.
+   */
+  onAccepted: (result: UploadAccepted | null) => void;
   onFailed: (refusal: UploadRefusal) => void;
 }
 
@@ -97,6 +120,7 @@ export function startUpload({
   spaceId,
   parentId,
   onConflict = 'reject',
+  resume = false,
   onProgress,
   onAccepted,
   onFailed,
@@ -153,20 +177,52 @@ export function startUpload({
           return;
         }
       } catch {
-        // Fall through — the bytes did arrive, we just can't follow the processing job.
+        // Fall through: the bytes did arrive — tus only reports success on a 2xx that completed the
+        // upload — we just can't follow the processing job. See `onAccepted`'s `null` case.
       }
-      onFailed({ code: 'UNKNOWN', message: "The upload finished but the server didn't confirm it." });
+      // Deliberately **not** reported as a failure. It used to be, and it was right to be while nothing
+      // ever resumed: the only way to reach here was a malformed answer to a `PATCH` that finished the
+      // file. A resume reaches it on the ordinary path, and telling a member their upload failed when the
+      // server has all of it — and is storing it — would be the worst available answer.
+      onAccepted(null);
     },
     onError(error) {
       onFailed(readRefusal(error));
     },
   });
 
-  upload.start();
+  /**
+   * Cancelled before it ever started.
+   *
+   * The handle is returned synchronously while the resume lookup below is still a promise, so `cancel()`
+   * can genuinely arrive first — and `abort` on an upload that has not started leaves nothing to stop it
+   * from starting afterwards.
+   */
+  let abandoned = false;
+
+  async function begin(): Promise<void> {
+    if (resume) {
+      try {
+        const previous = await upload.findPreviousUploads();
+        // Newest first: the fingerprint is exact (space, folder, conflict policy, name, size, mtime), so
+        // more than one entry means an earlier attempt was left behind, and the last one is the live one.
+        const latest = previous.at(-1);
+        if (latest) upload.resumeFromPreviousUpload(latest);
+      } catch {
+        // Nothing stored, or storage refused to answer. Starting from the beginning is always correct.
+      }
+    }
+    if (!abandoned) upload.start();
+  }
+
+  void begin();
 
   return {
     pause: () => void upload.abort(false),
     resume: () => upload.start(),
-    cancel: () => upload.abort(true),
+    cancel: () => {
+      abandoned = true;
+      return upload.abort(true);
+    },
   };
 }

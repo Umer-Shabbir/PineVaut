@@ -5,6 +5,14 @@ export type NodeType = 'folder' | 'file';
  * Screen 6 calls this the "working" phase). `error` — that finishing step failed; the row stays so
  * the member can see it and retry, but it holds nothing and counts against no allowance.
  */
+/**
+ * `error` is a **leftover**, not something the app produces.
+ *
+ * An unsuccessful upload leaves no row at all as of 2026-07-29 (ARCHITECTURE.md §3 "Write") — a file the
+ * vault does not have is not in the index of what the vault has. A database migrated from before that
+ * change can still hold rows in this state until the scheduled `reservation-sweep` clears them, which is
+ * why the browser still renders one honestly rather than pretending it cannot happen.
+ */
 export type NodeState = 'pending' | 'ready' | 'error';
 
 export interface FileNode {

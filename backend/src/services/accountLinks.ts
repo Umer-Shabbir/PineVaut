@@ -17,7 +17,7 @@ import { eq, inArray } from 'drizzle-orm';
 import { db } from '@/db';
 import { googleAccounts, users } from '@/db/schema';
 import { config } from '@/lib/config';
-import { openSecret, sealSecret } from '@/lib/crypto';
+import { SealedSecretUnreadableError, openSecret, sealSecret } from '@/lib/crypto';
 import { NotConfiguredError, NotFoundError } from '@/lib/errors';
 import { signLinkState, verifyLinkState } from '@/lib/oauthState';
 import {
@@ -330,12 +330,36 @@ export async function checkAccountGrants(): Promise<TokenCheckReport> {
     let health: GrantHealth;
     try {
       health = await checkGrant(openSecret(account.refreshTokenEncrypted));
-    } catch {
-      // A token that won't even decrypt is a local problem (a rotated master key, ARCHITECTURE.md §9),
-      // not a statement about the grant — and the message could carry key material either way.
-      console.warn('Could not read a stored Drive grant to check it; leaving its status unchanged.');
-      report.inconclusive += 1;
-      continue;
+    } catch (err) {
+      /**
+       * **A token that will not decrypt is an answer, not the absence of one** (changed 2026-07-29).
+       *
+       * This used to count as `inconclusive` and leave the row exactly as it was, on the reasoning that a
+       * local key problem "is not a statement about the grant". That reasoning was right about the cause
+       * and wrong about what to do, and the consequence was the worst available: the Drive stayed
+       * `active`, so `chooseTargets` kept picking it — it is usually the one with the most free space —
+       * and **every** upload in the household failed, indefinitely, with a GCM error in the log. The one
+       * job whose whole purpose is that a broken Drive "surfaces on the Accounts page instead of inside a
+       * member's failed upload" (§8) was the job holding it open.
+       *
+       * A GCM tag either verifies or it does not, so unlike a Google outage there is nothing here that
+       * a later pass could decide differently. It is reported as `revoked` — the same state, the same
+       * pill and the same button as a grant Google has stopped honouring — because the remedy really is
+       * identical: re-consent rewrites both tokens under the key that is current now. A fifth account
+       * status would be a fifth way of saying "press Renew".
+       *
+       * The message is safe to log in full: `SealedSecretUnreadableError` names a key **label** and two
+       * environment variables, never key material and never the token (golden rule §2 #5). Anything else
+       * thrown here is not that, so it stays unlogged and inconclusive.
+       */
+      if (err instanceof SealedSecretUnreadableError) {
+        console.warn(`Drive ${account.id} marked as needing re-consent. ${err.message}`);
+        health = 'revoked';
+      } else {
+        console.warn('Could not read a stored Drive grant to check it; leaving its status unchanged.');
+        report.inconclusive += 1;
+        continue;
+      }
     }
 
     if (health === 'unreachable') {

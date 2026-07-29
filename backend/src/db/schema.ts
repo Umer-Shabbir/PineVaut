@@ -21,6 +21,7 @@ import {
   integer,
   pgEnum,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uniqueIndex,
@@ -425,6 +426,23 @@ export const jobs = pgTable(
   {
     id: uuid('id').primaryKey().defaultRandom(),
     type: text('type').notNull(),
+    /**
+     * **Whose job this is** (migration `0010`, ARCHITECTURE.md §3 "Write").
+     *
+     * Until this column existed, `src/services/jobs.ts` scoped `/api/jobs` to the session by joining
+     * through `node_id` — its own comment said "`jobs` has no direct owner column, so scoping to the
+     * current user goes through the node it belongs to". That worked only while every job had a node,
+     * and a **failed upload no longer leaves one**: nothing about a file that was never stored is kept
+     * (ARCHITECTURE.md §3). Without an owner here, the row that says *why* it failed would be
+     * unauthorizable and therefore unreadable — and this product has no email, so the tray is the only
+     * place anybody ever finds out (§8 `reservation-sweep`).
+     *
+     * Nullable because rows written before the column existed whose node had already gone cannot be
+     * attributed to anyone; the migration backfills every one that still has a node. `CASCADE` rather
+     * than `SET NULL`: a job is meaningless without the member, and removing a member already destroys
+     * everything they own (§3 "Removing a member").
+     */
+    userId: text('user_id').references(() => users.id, { onDelete: 'cascade' }),
     nodeId: uuid('node_id').references(() => nodes.id, { onDelete: 'set null' }),
     status: jobStatusEnum('status').notNull().default('queued'),
     progress: integer('progress'),
@@ -432,7 +450,11 @@ export const jobs = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index('jobs_node_idx').on(t.nodeId)],
+  (t) => [
+    index('jobs_node_idx').on(t.nodeId),
+    // What `/api/jobs` now filters and orders by, every few seconds while a tray is open.
+    index('jobs_user_idx').on(t.userId, t.updatedAt),
+  ],
 );
 
 // Not in ARCHITECTURE.md's original §4 — added to serve the admin's per-member history on the
@@ -486,6 +508,48 @@ export const settings = pgTable('settings', {
    */
   updatedBy: text('updated_by').references(() => users.id, { onDelete: 'set null' }),
 });
+
+/**
+ * **One member's own preferences** (migration `0009`, ARCHITECTURE.md §4, §8; DESIGN.md §4.10).
+ *
+ * The sibling of `settings` above and deliberately a *different table*, because the two answer different
+ * questions and are readable by different people. `settings` is household-wide policy, admin-only, and one
+ * row per key for everybody. This is one row per key **per member**, readable and writable only by the
+ * member it belongs to (`/api/me/preferences`, which takes no user id at all). Folding them together would
+ * mean one table where some rows are policy and some are somebody's private choice, and the authorization
+ * rule would have to be read off the key name.
+ *
+ * Same shape and the same reasoning as `settings` otherwise: JSON text against a registry
+ * (`src/services/preferences.ts`) rather than a column per preference, so a new one is one entry instead of
+ * a migration, and a key with no row *is* its default — which is what lets a default change in code later
+ * without hunting for rows that happen to equal the old one.
+ *
+ * `ON DELETE CASCADE`, where `settings.updated_by` is `SET NULL` and `nodes.owner_user_id` is `RESTRICT`.
+ * All three are deliberate and they differ because what is at stake differs: a member's files must not be
+ * destroyed by deleting the person (§3 "Removing a member"), a policy must outlive whoever set it, and a
+ * preference is neither — it is meaningless without the member, so it goes with them.
+ *
+ * No secret is ever a preference, for the same reason no secret is ever a setting (AGENTS.md §2 #6). What
+ * lives here is how one person likes to be shown their own files.
+ */
+export const userPreferences = pgTable(
+  'user_preferences',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    key: text('key').notNull(),
+    /** JSON-encoded value. Parsed and checked against the registry on the way out, as `settings` is. */
+    value: text('value').notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    // Composite primary key rather than a surrogate id: the natural key *is* (member, preference), and
+    // making it the PK is what stops one member holding two values for one preference — the failure that
+    // would make "which one is in force" a matter of row order.
+    primaryKey({ columns: [t.userId, t.key], name: 'user_preferences_pk' }),
+  ],
+);
 
 /**
  * **What the scheduled maintenance actually did, and when** (migration `0006`, ARCHITECTURE.md §8).

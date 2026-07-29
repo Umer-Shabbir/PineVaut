@@ -17,10 +17,11 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { db, pool } from '@/db';
 import { activityLog, jobs, nodes, spaces, user, users } from '@/db/schema';
 import { ConflictError, NameTakenError, NotFoundError } from '@/lib/errors';
+import { listJobsForUser } from '@/services/jobs';
 import * as nodesService from '@/services/nodes';
 import { invalidateSettingsCache, updateSettings, resetSetting } from '@/services/settings';
 import { ensureStarterSpace } from '@/services/spaces';
-import { discardFailedUpload, reserveUpload } from '@/services/upload';
+import { failUpload, reserveUpload, sweepAbandonedUploads } from '@/services/upload';
 
 const ownerId = `test-${randomUUID()}`;
 const strangerId = `test-${randomUUID()}`;
@@ -225,38 +226,70 @@ describe('keep both', () => {
   });
 });
 
-describe('retrying a failed upload', () => {
-  it('takes the name back from the error node instead of colliding with it', async () => {
-    // The bug this pins: an `error` node deliberately survives so the member can retry from their tray,
-    // and it also holds the name — so the retry was refused by the very row that exists to invite it.
-    const { node: failed } = await reserveUpload(ownerId, spaceId, null, 'flaky.bin', 50, undefined);
-    await db.update(nodes).set({ state: 'error' }).where(eq(nodes.id, failed.id));
+/**
+ * An unsuccessful upload leaves nothing about the file (ARCHITECTURE.md §3 "Write", DESIGN.md §4.7).
+ *
+ * On AGENTS.md §12's "test the risky parts" list for the same reason versions are: what is being asserted
+ * is the *absence* of rows, and the failure mode is silent. A row left behind is a file in the member's
+ * folder that the vault does not have, holding a name against the re-upload of the real one.
+ */
+describe('an upload that fails', () => {
+  it('removes the node and keeps only the reason, naming no file', async () => {
+    const { node, job } = await reserveUpload(ownerId, spaceId, null, 'flaky.bin', 50, undefined);
+    await failUpload(node.id, job.id, 'The pool had nowhere to put it.', ownerId);
 
-    const { node: retried } = await reserveUpload(ownerId, spaceId, null, 'flaky.bin', 50, undefined);
-    expect(retried.id).not.toBe(failed.id);
+    expect(await db.select().from(nodes).where(eq(nodes.id, node.id))).toHaveLength(0);
+    // Nothing in the trash either — the member never had it, so there is nothing to change their mind about.
+    expect(await nodesService.listTrash(ownerId)).toHaveLength(0);
+
+    const [failed] = await db.select().from(jobs).where(eq(jobs.id, job.id));
+    expect(failed.status).toBe('failed');
+    expect(failed.error).toBe('The pool had nowhere to put it.');
+    // The two halves of the promise: the reason survives, and it points at no file.
+    expect(failed.nodeId).toBeNull();
+    // And it stays readable, which is the whole reason `jobs.user_id` exists (migration `0010`).
+    expect((await listJobsForUser(ownerId)).map((j) => j.id)).toContain(job.id);
+    expect((await listJobsForUser(strangerId)).map((j) => j.id)).not.toContain(job.id);
+
+    const entries = await db.select().from(activityLog).where(eq(activityLog.userId, ownerId));
+    const upload = entries.find((e) => e.action === 'upload' && e.status === 'failed');
+    expect(upload?.nodeId).toBeNull();
+  });
+
+  it('frees the name at once, so the same file can simply be sent again', async () => {
+    const { node, job } = await reserveUpload(ownerId, spaceId, null, 'again.bin', 50, undefined);
+    await failUpload(node.id, job.id, 'Something went wrong.', ownerId);
+
+    // No `NameTakenError`, and no Replace to press: there is nothing in the way to replace.
+    const { node: retried } = await reserveUpload(ownerId, spaceId, null, 'again.bin', 50, undefined);
     expect(retried.state).toBe('pending');
-
-    // The failed row is gone rather than trashed — it was never something the member had.
-    const [gone] = await db.select().from(nodes).where(eq(nodes.id, failed.id));
-    expect(gone).toBeUndefined();
-    const trashed = await nodesService.listTrash(ownerId);
-    expect(trashed).toHaveLength(0);
   });
 
-  it('discards a failed upload on request and refuses to touch a healthy file', async () => {
-    const { node: failed } = await reserveUpload(ownerId, spaceId, null, 'gone.bin', 50, undefined);
+  it('gives an abandoned reservation back rather than parking it in the folder', async () => {
+    const { node } = await reserveUpload(ownerId, spaceId, null, 'abandoned.bin', 50, undefined);
+    await db.update(nodes).set({ createdAt: new Date(Date.now() - 60_000) }).where(eq(nodes.id, node.id));
+
+    expect(await sweepAbandonedUploads(1_000)).toBeGreaterThanOrEqual(1);
+    expect(await db.select().from(nodes).where(eq(nodes.id, node.id))).toHaveLength(0);
+  });
+
+  it('clears an `error` row left over from before this behaviour changed', async () => {
+    // Nothing writes that state any more; a database migrated from before the change can still hold rows
+    // in it, and each one occupies a name. The sweep is the converger — see `sweepAbandonedUploads`.
+    const { node } = await reserveUpload(ownerId, spaceId, null, 'legacy.bin', 50, undefined);
+    await db.update(nodes).set({ state: 'error' }).where(eq(nodes.id, node.id));
+
+    await sweepAbandonedUploads(1_000);
+    expect(await db.select().from(nodes).where(eq(nodes.id, node.id))).toHaveLength(0);
+  });
+
+  it('lets a retry take the name back from a leftover `error` row', async () => {
+    const { node: failed } = await reserveUpload(ownerId, spaceId, null, 'stale.bin', 50, undefined);
     await db.update(nodes).set({ state: 'error' }).where(eq(nodes.id, failed.id));
-    await discardFailedUpload(ownerId, failed.id);
+
+    const { node: retried } = await reserveUpload(ownerId, spaceId, null, 'stale.bin', 50, undefined);
+    expect(retried.id).not.toBe(failed.id);
     expect(await db.select().from(nodes).where(eq(nodes.id, failed.id))).toHaveLength(0);
-
-    const healthy = await storeFile('keep.txt');
-    await expect(discardFailedUpload(ownerId, healthy.id)).rejects.toBeInstanceOf(ConflictError);
-  });
-
-  it("refuses another member's node outright", async () => {
-    const { node: failed } = await reserveUpload(ownerId, spaceId, null, 'mine.bin', 50, undefined);
-    await db.update(nodes).set({ state: 'error' }).where(eq(nodes.id, failed.id));
-    await expect(discardFailedUpload(strangerId, failed.id)).rejects.toBeInstanceOf(NotFoundError);
   });
 });
 

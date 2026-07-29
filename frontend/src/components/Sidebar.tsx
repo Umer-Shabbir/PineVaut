@@ -2,7 +2,7 @@ import { Link, NavLink, useLocation } from 'react-router';
 import { Logo } from '@/components/Logo';
 import { SpaceSwitcher } from '@/components/SpaceSwitcher';
 import { UserMenu } from '@/components/UserMenu';
-import type { ThemeMode } from '@/lib/theme';
+import type { ResolvedTheme } from '@/types/preferences';
 import type { UserRole } from '@/types/session';
 import type { Space } from '@/types/spaces';
 import './Sidebar.css';
@@ -28,7 +28,7 @@ interface SidebarProps {
   usedBytes: number;
   quotaBytes: number;
   spaces?: SidebarSpacesProps;
-  theme: ThemeMode;
+  theme: ResolvedTheme;
   onToggleTheme: () => void;
   onLogOut: () => void;
   onNavigate?: () => void;
@@ -111,6 +111,16 @@ const TrashIcon = () => (
   <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
     <path d="M3.4 5.1h11.2M7 5.1V4a.9.9 0 0 1 .9-.9h2.2A.9.9 0 0 1 11 4v1.1" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
     <path d="M4.7 5.1 5.5 14a.9.9 0 0 0 .9.8h5.2a.9.9 0 0 0 .9-.8l.8-8.9" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+  </svg>
+);
+
+/* Deliberately not the cog `SettingsIcon` above: two entries can share a name in speech but not a glyph in a
+   list, and the sliders read as "adjust how this looks" where a cog reads as "configure the system". */
+const PreferencesIcon = () => (
+  <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+    <path d="M3 5.4h12M3 12.6h12" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+    <circle cx="7" cy="5.4" r="1.9" stroke="currentColor" strokeWidth="1.3" />
+    <circle cx="11.6" cy="12.6" r="1.9" stroke="currentColor" strokeWidth="1.3" />
   </svg>
 );
 
@@ -232,6 +242,18 @@ export function Sidebar({
         <NavLink to="/trash" onClick={onNavigate} className={navClass}>
           <TrashIcon />
           <span>Trash</span>
+        </NavLink>
+
+        {/* Last, and below everything that is about files, because that is what it is *for* — a screen you
+            visit occasionally to shape the ones above it, which is the same argument that puts the admin's
+            Settings last within its own group (DESIGN.md §4.10, §6.3).
+
+            Everybody has this, admin included: it is one person's own view of their own files, where
+            `/settings` above is household-wide policy. Two entries with two names rather than one that means
+            different things to different people. */}
+        <NavLink to="/preferences" onClick={onNavigate} className={navClass}>
+          <PreferencesIcon />
+          <span>Preferences</span>
         </NavLink>
       </nav>
 
