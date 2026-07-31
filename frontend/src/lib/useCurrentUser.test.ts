@@ -23,6 +23,10 @@ const RIN: CurrentUser = {
   quotaBytes: 5 * 1024 ** 3,
   usedBytes: 1024,
   mustChangePassword: false,
+  suspended: false,
+  readOnly: false,
+  maxUploadBytes: null,
+  softQuotaBytes: null,
   previewMaxBytes: 25 * 1024 * 1024,
 };
 

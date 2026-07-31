@@ -200,6 +200,15 @@
 
 /* ---- allocation view ---- */
 
+/* The reachable-versus-promised note, between the banner and the per-member rows. Muted: it is context for
+   the arithmetic above, not a finding of its own. */
+.pv-overview__allocation-note {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: var(--leading-body);
+  color: var(--text-muted);
+}
+
 .pv-overview__allocation-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;

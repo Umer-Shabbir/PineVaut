@@ -11,8 +11,19 @@ import './PoolAccountCard.css';
 interface PoolAccountCardProps {
   account: PoolAccount;
   renewing?: boolean;
+  /** The pause or resume request in flight for this card, so the right button shows the spinner. */
+  pausing?: boolean;
   onRenew: (account: PoolAccount) => void;
   onRemove: (account: PoolAccount) => void;
+  /**
+   * Pausing and resuming, and opening the headroom editor. All optional so the card still renders
+   * unchanged where it is used without them — `Overview` shows these cards read-only.
+   */
+  onPause?: (account: PoolAccount) => void;
+  onResume?: (account: PoolAccount) => void;
+  onEditHeadroom?: (account: PoolAccount) => void;
+  /** The household default, so a Drive following it can say what it is following rather than just "default". */
+  householdReserveBytes?: number;
 }
 
 function CheckIcon() {
@@ -42,6 +53,14 @@ function WarningIcon() {
   );
 }
 
+function PauseIcon() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+      <path d="M4.4 2.6v6.8M7.6 2.6v6.8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 function LeavingIcon() {
   return (
     <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
@@ -65,11 +84,25 @@ const STATUS_CONFIG: Record<AccountStatus, { tone: StatusTone; label: string; ic
  * Screens.md Screen 10 — one card per linked Google Drive. Health is a single
  * word plus icon and nothing else: never a token, client secret or internal id.
  */
-export function PoolAccountCard({ account, renewing = false, onRenew, onRemove }: PoolAccountCardProps) {
+export function PoolAccountCard({
+  account,
+  renewing = false,
+  pausing = false,
+  onRenew,
+  onRemove,
+  onPause,
+  onResume,
+  onEditHeadroom,
+  householdReserveBytes,
+}: PoolAccountCardProps) {
   const { tone, label, icon } = STATUS_CONFIG[account.status];
   const ratio = account.totalBytes > 0 ? account.usedBytes / account.totalBytes : 0;
   const barTone: 'accent' | 'warning' = ratio >= 0.9 ? 'warning' : 'accent';
   const freeBytes = Math.max(account.totalBytes - account.usedBytes, 0);
+  const paused = account.pausedAt !== null;
+  // A Drive on its way out cannot be paused, and pausing it would mean nothing: the evacuation is already
+  // writing its copies elsewhere. Offering the button would be offering a refusal.
+  const canPause = account.status !== 'leaving';
 
   return (
     <Card className="pv-account-card">
@@ -78,9 +111,20 @@ export function PoolAccountCard({ account, renewing = false, onRenew, onRemove }
           <p className="pv-account-card__email">{account.googleEmail}</p>
           <p className="pv-account-card__owner">{account.ownerName}</p>
         </div>
-        <StatusPill tone={tone} icon={icon}>
-          {label}
-        </StatusPill>
+        {/* Two pills when two things are true. Paused sits *beside* the health pill rather than replacing
+            it, because they are independent facts (`PoolAccount.pausedAt`) — a Drive whose permission has
+            lapsed and which an admin paused needs both said, and one pill could only say the last one to
+            happen. `neutral`, not warning: pausing is a decision somebody made, not a fault. */}
+        <div className="pv-account-card__pills">
+          <StatusPill tone={tone} icon={icon}>
+            {label}
+          </StatusPill>
+          {paused && (
+            <StatusPill tone="neutral" icon={<PauseIcon />}>
+              Paused
+            </StatusPill>
+          )}
+        </div>
       </div>
 
       <div className="pv-account-card__bar">
@@ -104,12 +148,53 @@ export function PoolAccountCard({ account, renewing = false, onRenew, onRemove }
         </p>
       )}
 
+      {/* Says what pausing actually costs and what it doesn't, because the words alone don't settle it: an
+          admin has to know the files on this Drive are still readable and still counted, or pausing reads as
+          a half-removal. Only shown when a Drive isn't also leaving — that sentence is the louder one. */}
+      {paused && account.status !== 'leaving' && (
+        <p className="pv-account-card__paused">
+          Paused {formatDate(account.pausedAt!)}. No new copies are written here. Everything already on it stays
+          readable and still counts towards the pool, so nothing was moved and resuming takes effect at once.
+        </p>
+      )}
+
+      {/* Headroom, shown only where it can be changed. Its whole value is telling the admin which of the two
+          things is true — this Drive follows the household setting, or it doesn't — because the number alone
+          can't distinguish "50 GB, tracking the setting" from "50 GB, pinned here". */}
+      {onEditHeadroom && (
+        <div className="pv-account-card__headroom">
+          <p className="pv-account-card__headroom-text">
+            {account.reserveBytes === null
+              ? householdReserveBytes === undefined
+                ? 'Keeps the household amount of free space in reserve.'
+                : `Keeps ${formatBytes(householdReserveBytes)} free, following the household setting.`
+              : `Keeps ${formatBytes(account.reserveBytes)} free — its own setting, not the household's.`}
+          </p>
+          <Button variant="ghost" size="sm" onClick={() => onEditHeadroom(account)}>
+            Change headroom
+          </Button>
+        </div>
+      )}
+
       <div className="pv-account-card__footer">
         <p className="pv-account-card__joined">Joined {formatDate(account.linkedAt)}</p>
         <div className="pv-account-card__actions">
           {account.status === 'expired' && (
             <Button variant="secondary" size="sm" loading={renewing} onClick={() => onRenew(account)}>
               Renew permission
+            </Button>
+          )}
+          {/* The gentler action, so it comes before removal. Pausing can be refused when it would leave the
+              pool with too few writable Drives — the toast carries that reason rather than this button
+              trying to predict it, since the answer depends on every other Drive's state. */}
+          {canPause && paused && onResume && (
+            <Button variant="secondary" size="sm" loading={pausing} onClick={() => onResume(account)}>
+              Resume
+            </Button>
+          )}
+          {canPause && !paused && onPause && (
+            <Button variant="secondary" size="sm" loading={pausing} onClick={() => onPause(account)}>
+              Pause
             </Button>
           )}
           {/* Still offered while leaving, because it is the way to nudge a stalled removal along

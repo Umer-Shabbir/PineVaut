@@ -147,6 +147,54 @@ export const users = pgTable('users', {
    */
   inviteTokenHash: text('invite_token_hash'),
   inviteExpiresAt: timestamp('invite_expires_at', { withTimezone: true }),
+  /**
+   * **This member cannot sign in, and their files are kept** (migration `0011`, ARCHITECTURE.md §5
+   * "Suspending a member", DESIGN.md §4.12).
+   *
+   * Deliberately **our own concept, enforced in `requireSession`**, rather than Better Auth's admin-plugin
+   * `banned` column and its `ban-user` endpoint. ARCHITECTURE.md §5 closes that whole HTTP surface with a
+   * `404` after an audit, and re-opening a piece of it would undo it; the plugin's gate also runs off
+   * better-auth's own `user` table while every authorization decision in this app reads `users`, which is
+   * the desynchronisation §5 already records as a route to a worse endpoint. One gate, one column, one
+   * table.
+   *
+   * Distinct from removal (§3 "Removing a member") in the one way that matters: **nothing is destroyed.**
+   * A suspension is reversible by clearing this column, which is what makes it the proportionate answer to
+   * a lost laptop or a member who has stopped using the vault — where removal is the answer to somebody
+   * leaving the household, and takes their tree with them.
+   */
+  suspendedAt: timestamp('suspended_at', { withTimezone: true }),
+  /**
+   * **This member may browse and download, and may not add or destroy anything** (migration `0011`,
+   * DESIGN.md §4.12).
+   *
+   * The line is drawn at *bytes*, not at every write: uploading, copying, deleting, purging and emptying
+   * the trash are refused; renaming, moving, starring and organising spaces are not. That is the useful
+   * reading of "read-only" for this product — the acts it blocks are the ones that change what the pool is
+   * holding, and the ones it allows cannot cost anybody a file. Stated outright because a half-defined
+   * read-only mode is worse than none: a member who can still delete is not read-only.
+   */
+  readOnlyAt: timestamp('read_only_at', { withTimezone: true }),
+  /**
+   * **The largest single file this member may upload** (migration `0011`, DESIGN.md §4.12). NULL means no
+   * limit, which is what every member had before this column existed.
+   *
+   * Separate from `quota_bytes` because it answers a different question. A quota is a total and is checked
+   * against everything they hold; this is a per-file ceiling, and it exists because one 200 GB file can
+   * fill a household's pool in a way a hundred ordinary ones cannot — and because a piece that large is
+   * split into thousands of chunks on a process with 512 MB (ARCHITECTURE.md §9).
+   */
+  maxUploadBytes: bigint('max_upload_bytes', { mode: 'number' }),
+  /**
+   * **Where this member starts being warned, short of being refused** (migration `0011`, DESIGN.md §4.12).
+   * NULL means the allowance bar's own 85% is the only signal, which is the behaviour that predates this.
+   *
+   * The quota was binary — allowed or refused — and the refusal arrives at the worst possible moment, in
+   * the middle of the upload somebody was trying to finish. A soft threshold is the admin saying "tell
+   * them before that". It is **advisory only**: nothing is ever refused because of it, which is what keeps
+   * it distinct from `quota_bytes` rather than a second, quieter version of it.
+   */
+  softQuotaBytes: bigint('soft_quota_bytes', { mode: 'number' }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -172,6 +220,61 @@ export const googleAccounts = pgTable(
     totalBytes: bigint('total_bytes', { mode: 'number' }).notNull(),
     usedBytes: bigint('used_bytes', { mode: 'number' }).notNull().default(0),
     status: accountStatusEnum('status').notNull().default('active'),
+    /**
+     * **Stop writing to this Drive without emptying it** (migration `0011`, ARCHITECTURE.md §7 "pausing",
+     * DESIGN.md §4.12). NULL is the ordinary state.
+     *
+     * A **column rather than a fifth `status` value**, and the reason is that the two are about different
+     * things. `status` is the state of the *grant* — `token-check` moves it between `active` and `revoked`
+     * on what Google answers (src/services/accountLinks.ts), and `leaving` is a departure in progress. A
+     * pause is a decision an admin made, and it has to survive a grant lapsing and coming back: as an enum
+     * value it would be overwritten by the very next `token-check` pass, which is a pause that quietly
+     * un-pauses itself.
+     *
+     * It is load-bearing rather than a label, in exactly the way `leaving` is: the allocator's candidate
+     * filter is `status = 'active' AND paused_at IS NULL` (`chooseTargets`, src/services/storage.ts), so
+     * marking a Drive is what stops new copies landing on it. Everything that *reads* still reads —
+     * downloads, the rebuild's source copy, an evacuation reading through it — because a paused Drive is
+     * still holding the household's files and refusing to read them would be data loss dressed as a
+     * setting.
+     */
+    pausedAt: timestamp('paused_at', { withTimezone: true }),
+    /**
+     * **Headroom for this Drive specifically** (migration `0011`, ARCHITECTURE.md §11). NULL means "use the
+     * household setting", `settings.driveReserveBytes`.
+     *
+     * That setting applies one number to every Drive, which is the wrong shape for the thing it protects:
+     * the reserve exists so a member's *own* Google account keeps room to work (see `driveReserveBytes` in
+     * src/services/settings.ts), and a 15 GiB Drive somebody lives out of and a 2 TiB Drive bought for this
+     * do not want the same answer. Nullable rather than defaulted to the household number, for the same
+     * reason `settings` stores only what has moved off default: an override that has never been set must
+     * follow the household as the household changes, not freeze whatever it happened to be.
+     */
+    reserveBytes: bigint('reserve_bytes', { mode: 'number' }),
+    /**
+     * **When the grant this row currently holds was obtained** (migration `0011`, ARCHITECTURE.md §9's
+     * consent-screen heuristic).
+     *
+     * Not `linked_at`: a renewal replaces the tokens and starts a new grant while the Drive's membership of
+     * the pool is unbroken (`completeAccountRenewal`). The distinction is the whole point of the column —
+     * paired with {@link grantLapsedAt} it is what lets the app notice the signature of an OAuth consent
+     * screen left in *Testing* publishing status, which expires every refresh token after seven days and
+     * which ARCHITECTURE.md §9 says "nothing in the app can detect or compensate for". The app still cannot
+     * read that setting. It can see grants dying a week after they were granted, repeatedly, which is the
+     * only evidence it will ever get.
+     *
+     * Backfilled from `linked_at`, which for a Drive that has never been renewed is exactly true.
+     */
+    grantStartedAt: timestamp('grant_started_at', { withTimezone: true }).notNull().defaultNow(),
+    /**
+     * **When this grant was last found to have stopped working**, or NULL if it hasn't (migration `0011`).
+     * Written by `token-check` at the moment it marks a Drive `revoked`, and cleared by a renewal.
+     *
+     * Only the *first* observation of a lapse is recorded, not every pass that re-observes it: the heuristic
+     * above measures the gap between a grant starting and dying, and overwriting this on every ping would
+     * turn a 7-day gap into however long the admin took to notice.
+     */
+    grantLapsedAt: timestamp('grant_lapsed_at', { withTimezone: true }),
     linkedAt: timestamp('linked_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -379,6 +482,17 @@ export const chunkLocations = pgTable(
       .notNull()
       .references(() => googleAccounts.id, { onDelete: 'restrict' }),
     remotePath: text('remote_path').notNull(),
+    /**
+     * **How long writing this one copy to Google took, in milliseconds** (migration `0011`, the storage
+     * report in ARCHITECTURE.md §8). Nullable: every copy written before this column existed reads as
+     * unmeasured, which is exactly true.
+     *
+     * Recorded here rather than accumulated into a counter somewhere because a location row *is* one
+     * placement, so the average over any window, per Drive or pool-wide, is an ordinary aggregate over rows
+     * that already have to exist. A counter would need a second table, would answer only one window, and
+     * would drift the first time a copy was written by a path that forgot to increment it.
+     */
+    placedMs: integer('placed_ms'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -444,6 +558,23 @@ export const jobs = pgTable(
      */
     userId: text('user_id').references(() => users.id, { onDelete: 'cascade' }),
     nodeId: uuid('node_id').references(() => nodes.id, { onDelete: 'set null' }),
+    /**
+     * **What this job is about, for a job that is about no node** (migration `0011`, the admin jobs view in
+     * ARCHITECTURE.md §8, DESIGN.md §4.12).
+     *
+     * Two kinds of work reach the queue with nothing in the file tree to point at: emptying a departing
+     * Drive and evening out the pool. Both are consequential, both can fail hours after an admin started
+     * them, and until this column neither wrote a `jobs` row at all — so a failed evacuation had no
+     * interface anywhere beyond the Drive still showing a `leaving` pill, which is the shape of silent
+     * failure ARCHITECTURE.md §8 spent a whole section closing for maintenance.
+     *
+     * It holds a **label an admin already sees**: a pooled Drive's address, or "the pool". Deliberately
+     * **never set for an upload or a copy**, because those are about a member's file and the admin's
+     * pool-wide view of the queue must not reveal what a member has stored (Screens.md Screen 14 — "not
+     * their names, not their types, not a count"). The member's own tray gets the name by joining `nodes`,
+     * which is scoped to them.
+     */
+    subject: text('subject'),
     status: jobStatusEnum('status').notNull().default('queued'),
     progress: integer('progress'),
     error: text('error'),
@@ -583,6 +714,108 @@ export const maintenanceRuns = pgTable(
     error: text('error'),
   },
   (t) => [index('maintenance_runs_task_idx').on(t.task, t.startedAt)],
+);
+
+/**
+ * **What the admin did** (migration `0011`, ARCHITECTURE.md §8 `/api/audit`, DESIGN.md §4.12).
+ *
+ * `activity_log` above covers a *member's* uploads and deletions, and it is read by the admin on Screen 14.
+ * This is the other direction and it had nothing: who linked or removed a Drive, changed an allowance, reset
+ * a password, suspended somebody, moved a household setting. Every one of those is consequential, several are
+ * irreversible, and until this table the only record was whatever the admin remembered.
+ *
+ * **This does not conflict with Screen 14's rule** that the admin's interface must never reveal a member's
+ * file names, types or counts. That rule is about one subject — what a member has stored — and this table has
+ * a different one: what the *admin* did. `subject` is deliberately a label the admin already sees on the
+ * screen where the action happened (a member's display name, a pooled Drive's address, a setting's label) and
+ * never a file, a node id, a token, a key or a key label.
+ *
+ * `actor_user_id` is `ON DELETE SET NULL` for the reason `settings.updated_by` is: the record of an action
+ * has to outlive whoever took it, and removing an admin must neither be blocked by their history nor erase
+ * it. A row whose actor is gone reads as "a removed admin", which is the truth.
+ *
+ * `action` is plain text against a TypeScript union rather than a `pgEnum`, following `maintenance_runs.task`
+ * — the set of things an admin can do changes more often than a type in the database should, and a migration
+ * per new action is how an audit log stops being extended.
+ */
+export const adminAuditLog = pgTable(
+  'admin_audit_log',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    actorUserId: text('actor_user_id').references(() => users.id, { onDelete: 'set null' }),
+    /** Who it was at the time, so a row stays readable after its actor is removed. Never an email. */
+    actorName: text('actor_name'),
+    /** One of `AdminAuditAction` (src/services/audit.ts). */
+    action: text('action').notNull(),
+    /** A label the admin already sees — a member's name, a Drive's address, a setting's label. Never a file. */
+    subject: text('subject'),
+    /** One already-worded sentence about what changed. Never a secret, never a file name. */
+    detail: text('detail'),
+    occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('admin_audit_log_occurred_idx').on(t.occurredAt)],
+);
+
+/**
+ * **How full each pooled Drive was, sampled over time** (migration `0011`, the storage report in
+ * ARCHITECTURE.md §8, DESIGN.md §4.12).
+ *
+ * Every capacity figure in the product before this was instantaneous: the Accounts screen and the Overview
+ * both say how full a Drive is *now*, and neither can answer "is this filling up, and how fast" — which is
+ * the question that decides whether a household needs another Drive before it needs one urgently.
+ *
+ * `stored_bytes` and `used_bytes` are both here on purpose and they are not the same number:
+ * `used_bytes` is what Google says the whole Drive is using, including its owner's own photos and documents
+ * (ARCHITECTURE.md §4), while `stored_bytes` is what PineVault itself put there, derived from
+ * `chunk_locations`. A chart of one and a chart of the other answer different questions, and computing either
+ * from the other is impossible.
+ *
+ * `ON DELETE CASCADE` against `google_accounts`, where `chunk_locations` is `RESTRICT`. The restrict is what
+ * makes a Drive unable to leave while it still holds a copy of somebody's file; this is history *about* a
+ * Drive, and a Drive that has left the pool must not be blocked from leaving by its own chart, nor leave
+ * behind rows naming a Drive the pool no longer has.
+ */
+export const storageSamples = pgTable(
+  'storage_samples',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    sampledAt: timestamp('sampled_at', { withTimezone: true }).notNull().defaultNow(),
+    googleAccountId: uuid('google_account_id')
+      .notNull()
+      .references(() => googleAccounts.id, { onDelete: 'cascade' }),
+    totalBytes: bigint('total_bytes', { mode: 'number' }).notNull(),
+    usedBytes: bigint('used_bytes', { mode: 'number' }).notNull(),
+    /** What PineVault holds here, in ciphertext bytes — from `chunk_locations`, not from Google. */
+    storedBytes: bigint('stored_bytes', { mode: 'number' }).notNull(),
+    copies: integer('copies').notNull(),
+  },
+  (t) => [index('storage_samples_account_idx').on(t.googleAccountId, t.sampledAt)],
+);
+
+/**
+ * **The pool's redundancy, sampled over time** (migration `0011`, the storage report in ARCHITECTURE.md §8).
+ *
+ * A separate table from {@link storageSamples} rather than nullable pool-level columns on it, because the
+ * subject is different: this is one row per pass about the *pool*, that is one row per pass per *Drive*.
+ * Folding them together would mean a table where half the columns are NULL on most rows and which row type
+ * you are looking at has to be inferred from whether an id is set.
+ *
+ * `GET /api/accounts/pool-health` answers the same two counts for right now. This is what makes them a line
+ * rather than a dot — the difference between "two files are down to one copy" and "two files have been down
+ * to one copy for a fortnight and nothing is repairing them".
+ */
+export const redundancySamples = pgTable(
+  'redundancy_samples',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    sampledAt: timestamp('sampled_at', { withTimezone: true }).notNull().defaultNow(),
+    /** Files with chunks at all — the denominator the two counts below are read against. */
+    files: integer('files').notNull(),
+    copies: integer('copies').notNull(),
+    underReplicatedFiles: integer('under_replicated_files').notNull(),
+    unrecoverableFiles: integer('unrecoverable_files').notNull(),
+  },
+  (t) => [index('redundancy_samples_sampled_idx').on(t.sampledAt)],
 );
 
 export const usersRelations = relations(users, ({ many }) => ({

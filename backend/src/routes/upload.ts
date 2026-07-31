@@ -20,10 +20,12 @@ import { z } from 'zod';
 import { resolveAppUserFromHeaders } from '@/auth/middleware';
 import { config } from '@/lib/config';
 import {
+  AccountSuspendedError,
   AppError,
   BadRequestError,
   NotFoundError,
   PasswordChangeRequiredError,
+  ReadOnlyError,
   UnauthorizedError,
 } from '@/lib/errors';
 import { uploadStore } from '@/lib/uploadStore';
@@ -78,8 +80,23 @@ function tusError(err: unknown): { status_code: number; body: string } {
 async function requireUploadSession(req: { headers: Headers }) {
   const appUser = await resolveAppUserFromHeaders(req.headers);
   if (!appUser) throw new UnauthorizedError();
+  if (appUser.suspended) throw new AccountSuspendedError();
   if (appUser.mustChangePassword) throw new PasswordChangeRequiredError();
   return appUser;
+}
+
+/**
+ * The read-only refusal, re-applied here by hand for the same reason the password gate is
+ * (`denyWhenReadOnly`, src/auth/middleware.ts, DESIGN.md §4.12).
+ *
+ * **Every verb, not only the create.** A read-only member could otherwise be refused a new upload and still
+ * finish one they had already started, or `DELETE` an upload URL to release a reservation — and "cannot
+ * upload" that admits an upload begun a moment before the setting changed is not the promise the setting
+ * makes. This is the lesson §5 records about this endpoint stated once more: tus is mounted above the
+ * router, so anything the router applies as middleware has to be re-applied inside these hooks.
+ */
+function denyReadOnlyUpload(appUser: { readOnly: boolean }): void {
+  if (appUser.readOnly) throw new ReadOnlyError();
 }
 
 export const tusServer = new Server({
@@ -94,6 +111,7 @@ export const tusServer = new Server({
 
   async onIncomingRequest(req, uploadId) {
     const appUser = await requireUploadSession(req);
+    denyReadOnlyUpload(appUser);
     // POST (create) has no upload to own yet — onUploadCreate authorizes what it is being asked to
     // create. Every other verb addresses an existing upload and must prove it belongs here.
     if (req.method === 'POST' || !uploadId) return;
@@ -119,6 +137,7 @@ export const tusServer = new Server({
 
   async onUploadCreate(req, upload) {
     const appUser = await requireUploadSession(req);
+    denyReadOnlyUpload(appUser);
 
     const raw = upload.metadata ?? {};
     const parsed = createMetadataSchema.safeParse({

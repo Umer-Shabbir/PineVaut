@@ -18,6 +18,7 @@ import * as accountsApi from '@/api/accounts';
 import * as settingsApi from '@/api/settings';
 import type { HouseholdMember } from '@/types/members';
 import type { PoolAccount, PoolHealth } from '@/types/accounts';
+import type { PoolReport } from '@/types/pool';
 import type { MaintenanceStatus } from '@/types/settings';
 import './Overview.css';
 
@@ -85,6 +86,17 @@ export default function Overview() {
   const [accounts, setAccounts] = useState<PoolAccount[]>([]);
   const [poolHealth, setPoolHealth] = useState<PoolHealth>({ underReplicatedFiles: 0, unrecoverableFiles: 0 });
   const [maintenance, setMaintenance] = useState<MaintenanceStatus | null>(null);
+  /**
+   * The three things this page cannot work out from the account list and the roster: where the allocation
+   * warning threshold is, how much headroom the pool is holding back, and whether the grants look like a
+   * consent screen still in Testing.
+   *
+   * Null when it could not be read, and every use below falls back to what this page already computed for
+   * itself — the guardrail becomes the plain over-allocation caution it always was, and the consent
+   * heuristic simply says nothing. A page that failed because a new summary was unavailable would be a worse
+   * failure than the ones it exists to surface (the same argument the maintenance status carries).
+   */
+  const [poolReport, setPoolReport] = useState<PoolReport | null>(null);
   const [loadState, setLoadState] = useState<'loading' | 'loaded' | 'error'>('loading');
   const [reloadToken, setReloadToken] = useState(0);
   const [view, setView] = useState<PoolView | null>(null);
@@ -95,7 +107,7 @@ export default function Overview() {
     let cancelled = false;
     async function load() {
       try {
-        const [memberRows, accountRows, health, maintenanceStatus] = await Promise.all([
+        const [memberRows, accountRows, health, maintenanceStatus, report] = await Promise.all([
           membersApi.listMembers(),
           accountsApi.listAccounts(),
           accountsApi.getPoolHealth(),
@@ -104,12 +116,15 @@ export default function Overview() {
           // because maintenance reporting is unavailable would be a worse failure than the one it is
           // there to surface.
           settingsApi.getMaintenanceStatus().catch(() => null),
+          // Same reasoning, one step further: this one only sharpens figures the page already has.
+          accountsApi.getPoolReport().catch(() => null),
         ]);
         if (cancelled) return;
         setMembers(memberRows);
         setAccounts(accountRows);
         setPoolHealth(health);
         setMaintenance(maintenanceStatus);
+        setPoolReport(report);
         setLoadState('loaded');
       } catch {
         if (!cancelled) setLoadState('error');
@@ -132,6 +147,25 @@ export default function Overview() {
   const totalPromised = members.reduce((sum, m) => sum + m.quotaBytes, 0);
   const overAllocatedBy = totalPromised - totalCapacity;
   const isOverAllocated = overAllocatedBy > 0;
+
+  /**
+   * The guardrail state (Design.md §4.4, §4.12).
+   *
+   * §4.4 has always permitted promising more than the pool holds, and this page has always said so *once it
+   * had happened*. The missing half of warn-don't-block was the warning on the way there — a threshold, set
+   * by the admin, that speaks before the line is crossed. It comes from the server because the threshold is
+   * household policy the browser has no other way to read.
+   *
+   * Falls back to the page's own arithmetic when the report is unavailable, so the caution an admin is used
+   * to seeing never disappears just because a summary failed. The `over` tier is deliberately derived from
+   * whichever source is present rather than trusted only from the server: they are computing the same thing.
+   */
+  const allocationState: 'ok' | 'warning' | 'over' =
+    poolReport?.allocation.state ?? (isOverAllocated ? 'over' : 'ok');
+  const warnAtPercent = poolReport?.allocation.warnAtPercent ?? null;
+  const promisedPercent =
+    poolReport?.allocation.promisedPercent ??
+    (totalCapacity > 0 ? Math.round((totalPromised / totalCapacity) * 100) : 0);
 
   const readings = useMemo<AccountReading[]>(
     () =>
@@ -202,6 +236,33 @@ export default function Overview() {
       });
     }
 
+    /**
+     * The consent screen still in Testing (Architecture.md §9).
+     *
+     * §9 calls that publishing setting "the single most consequential setting on this list" and says plainly
+     * that nothing in the app can detect or compensate for it: an unpublished Google app's refresh tokens
+     * expire after seven days, and no API reports the status. So every Drive quietly loses access a week
+     * after it is linked, forever, and the only symptom is the lapsed-permission banners below — which an
+     * admin fixes one by one, by re-linking, which buys another seven days.
+     *
+     * This cannot read the setting. It reads the *signature*: grants that started and lapsed about a week
+     * later, on more than one Drive. Placed with the pipeline issues rather than among the account ones
+     * because it is the likely **cause** of those, and an admin who reconnects five Drives without being
+     * told this will be doing it again next week.
+     *
+     * It is a heuristic, and it is worded as one — it names the setting to go and check, shows the evidence,
+     * and never claims to have found the cause.
+     */
+    const consent = poolReport?.consentScreen;
+    if (consent?.likelyTesting) {
+      pipelineIssues.push({
+        id: 'consent-screen-testing',
+        tone: 'danger',
+        message: `Drive permissions here keep lapsing about a week after they are granted — ${consent.affectedAccounts} Drives so far, the quickest after ${consent.shortestLifetimeDays ?? 7} days. That is the signature of a Google OAuth consent screen still set to Testing, which expires access after seven days no matter what PineVault does. Check the publishing status in the Google Cloud console and set it to In production; reconnecting Drives will not fix it.`,
+        action: { label: 'See the Drives', to: '/accounts' },
+      });
+    }
+
     readings.forEach(({ account, usedRatio }) => {
       if (account.status === 'expired') {
         accountIssues.push({
@@ -250,7 +311,7 @@ export default function Overview() {
     }
 
     return [...pipelineIssues, ...accountIssues, ...capacityIssues, ...redundancyIssues];
-  }, [readings, poolHealth, maintenance]);
+  }, [readings, poolHealth, maintenance, poolReport]);
 
   // Chosen from the data on first load rather than defaulted to a constant: land on the problems if
   // there are any, and on the reassuring view if there are not. `view` stays null until the admin
@@ -264,7 +325,18 @@ export default function Overview() {
       label: attentionItems.length === 1 ? '1 problem' : `${attentionItems.length} problems`,
       disabled: attentionItems.length === 0,
     },
-    { value: 'allocation', label: isOverAllocated ? 'Over-allocated' : 'Allocation' },
+    // Three labels for three states. "Nearly allocated" is the one that is new, and it is worth a distinct
+    // word rather than a tone on "Allocation": a segmented control that only changes colour would be
+    // carrying the warning in colour alone, which Screen 9's universal rules forbid.
+    {
+      value: 'allocation',
+      label:
+        allocationState === 'over'
+          ? 'Over-allocated'
+          : allocationState === 'warning'
+            ? 'Nearly allocated'
+            : 'Allocation',
+    },
   ];
 
   const summary =
@@ -367,11 +439,25 @@ export default function Overview() {
               view is selected: over-allocation is a standing fact about the pool, not one of the
               things you go looking for. It is a caution, not a failure — §4.4 permits the household
               to promise more than it holds. The Allocation view breaks the same number down. */}
-          {isOverAllocated && (
+          {allocationState === 'over' && (
             <div className="pv-overview__over-allocated">
               <AttentionBanner tone="warning">
                 {formatBytes(overAllocatedBy)} more has been promised to members than the pool provides. This is
                 allowed, but members may meet a real limit sooner than their allowance suggests.
+              </AttentionBanner>
+            </div>
+          )}
+
+          {/* The warning tier — the half of warn-don't-block that was missing. Same place as the caution
+              above, because it is the same fact one step earlier, and it names the threshold it is measuring
+              against so the number is not a mystery: an admin who thinks 80% is fine can move it. */}
+          {allocationState === 'warning' && (
+            <div className="pv-overview__over-allocated">
+              <AttentionBanner tone="warning">
+                {promisedPercent}% of the pool has been promised to members
+                {warnAtPercent !== null ? `, past the ${warnAtPercent}% you asked to be warned at` : ''}. Nothing is
+                wrong yet — {formatBytes(Math.max(totalCapacity - totalPromised, 0))} is still unpromised — but the
+                pool is filling up faster than it is growing.
               </AttentionBanner>
             </div>
           )}
@@ -443,17 +529,39 @@ export default function Overview() {
         {activeView === 'allocation' && (
           <section className="pv-overview__section">
             <SectionLabel>Allocation</SectionLabel>
-            {isOverAllocated ? (
+            {allocationState === 'over' ? (
               <AttentionBanner tone="warning" action={{ label: 'Manage members', onClick: () => navigate('/members') }}>
                 An allowance is a promise, not a reservation, so nothing is broken and nothing is reserved — but every
                 member below is measured against a pool that is {formatBytes(overAllocatedBy)} short of what has been
                 promised.
+              </AttentionBanner>
+            ) : allocationState === 'warning' ? (
+              <AttentionBanner tone="warning" action={{ label: 'Manage members', onClick: () => navigate('/members') }}>
+                {formatBytes(totalPromised)} of the pool's {formatBytes(totalCapacity)} is promised —{' '}
+                {promisedPercent}%
+                {warnAtPercent !== null ? `, past your ${warnAtPercent}% threshold` : ''}. Still allowed, and still
+                nothing reserved; this is the point at which the next allowance is worth thinking about.
               </AttentionBanner>
             ) : (
               <AttentionBanner tone="info">
                 {formatBytes(totalPromised)} is promised to members, comfortably within the pool's{' '}
                 {formatBytes(totalCapacity)} capacity. {formatBytes(totalCapacity - totalPromised)} is still unpromised.
               </AttentionBanner>
+            )}
+
+            {/* The gap between capacity and what the allocator can actually reach. Worth stating in this view
+                and nowhere else: it is the difference between the promise arithmetic above (which is measured
+                against total capacity, as an allowance always has been) and what an upload will really find —
+                paused Drives and reserved headroom are both invisible in the first and decisive in the second. */}
+            {poolReport && (
+              <p className="pv-overview__allocation-note">
+                Of that capacity, {formatBytes(poolReport.allocation.usableFreeBytes)} is free and reachable right now.
+                The rest is either in use, held back as headroom ({formatBytes(poolReport.headroom.reservedBytes)}), or
+                on a paused Drive
+                {poolReport.headroom.pausedAccounts > 0
+                  ? ` (${poolReport.headroom.pausedAccounts} of them).`
+                  : ' — none are paused.'}
+              </p>
             )}
             <Card>
               <ul className="pv-overview__allocation">

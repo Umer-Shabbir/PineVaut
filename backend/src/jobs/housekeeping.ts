@@ -3,6 +3,7 @@
 //
 //   rebuild-scan       re-replicate chunks that have fallen below the replica count (§7 "loss")
 //   token-check        find grants Google has stopped honouring, before an upload does (§5)
+//   capacity-refresh   re-read how large each pooled Drive really is, and record the reading (§5, §11)
 //   reservation-sweep  release `pending` nodes whose transfer never finished (§8)
 //   trash-purge        remove trashed items past their retention window (DESIGN.md §4.6)
 //   metadata-backup    seal the index a vault cannot be rebuilt without (§6, §9)
@@ -25,12 +26,14 @@
 // same silent-success problem in a smaller box.
 import type { HousekeepingJobData } from '@/jobs/queue';
 import { checkAccountGrants } from '@/services/accountLinks';
+import { trimAuditLog } from '@/services/audit';
 import { deepVerifyChunks, verifyStoredCopies } from '@/services/integrity';
 import { getRotationStatus, rewrapNextBatch } from '@/services/keyRotation';
 import { recordRun, trimRunHistory, type TaskResult } from '@/services/maintenance';
 import { runMetadataBackup } from '@/services/metadataBackup';
 import { purgeExpiredTrash } from '@/services/nodes';
-import { rebuildUnderReplicatedChunks } from '@/services/storage';
+import { rebuildUnderReplicatedChunks, refreshAccountCapacity } from '@/services/storage';
+import { isSampleDue, recordStorageSample, trimStorageSamples } from '@/services/storageReport';
 import { sweepAbandonedUploads } from '@/services/upload';
 
 /** Plural without a second literal — these summaries are read by a person, not parsed. */
@@ -81,6 +84,60 @@ async function runTokenCheck(): Promise<TaskResult> {
       report.restored > 0
         ? `${plural(report.restored, 'Drive')} is working again.`
         : 'Every pooled Drive is still reachable.',
+  };
+}
+
+/**
+ * Re-reads each pooled Drive's real capacity, and records the reading as a point in the storage report
+ * (ARCHITECTURE.md §5, §8, `settings.capacityRefreshMinutes`).
+ *
+ * **Two jobs in one task, deliberately.** They ask Google the same question about the same Drives in the same
+ * pass, and separating them would mean two tasks on Screen 18 for one concern plus a second round of
+ * `about.get` calls per Drive. What each contributes is different, though, and both matter: the refresh is
+ * what makes a member upgrading to Google One show up in the pool without a re-link (capacity was read at
+ * link time and on renewal and nowhere else), and the sample is what turns every instantaneous storage figure
+ * in the product into something with a history behind it.
+ *
+ * **Cheap in the common case**, which is what makes it safe on a list the cron ping enqueues every few
+ * minutes: one indexed query establishes that the last reading is younger than the window and the pass ends
+ * with no Google traffic at all.
+ */
+async function runCapacityRefresh(): Promise<TaskResult> {
+  if (!(await isSampleDue())) {
+    return { outcome: 'ok', summary: 'Drive capacity was checked recently; nothing to do.' };
+  }
+
+  const refresh = await refreshAccountCapacity();
+  const sample = await recordStorageSample();
+  await trimStorageSamples().catch(() => console.warn('Could not trim the storage history.'));
+
+  if (refresh.checked === 0) {
+    return { outcome: 'ok', summary: 'No pooled Drive to check yet.' };
+  }
+
+  // A Drive that could not be read is `partial` rather than `ok`, on this file's own rule: the pass finished
+  // and left something undone, and reporting it as fine is how a pool's capacity figures quietly go stale.
+  if (refresh.unreadable > 0) {
+    return {
+      outcome: 'partial',
+      summary:
+        `Re-checked ${plural(refresh.checked, 'Drive')}; ${refresh.unreadable} could not be read, ` +
+        'so its capacity is still whatever it was last time.',
+    };
+  }
+
+  if (refresh.changed === 0) {
+    return {
+      outcome: 'ok',
+      summary: `Re-checked ${plural(refresh.checked, 'Drive')} — capacity is unchanged. Recorded a reading for ${plural(sample.drives, 'Drive')}.`,
+    };
+  }
+
+  const delta = refresh.capacityDeltaBytes;
+  const direction = delta === 0 ? 'a different amount in use' : delta > 0 ? 'more room' : 'less room';
+  return {
+    outcome: 'ok',
+    summary: `${plural(refresh.changed, 'Drive')} reported ${direction} than last time. The pool has been updated.`,
   };
 }
 
@@ -221,6 +278,7 @@ async function runKeyRewrap(): Promise<TaskResult> {
 const RUNNERS: Record<HousekeepingJobData['task'], () => Promise<TaskResult>> = {
   'rebuild-scan': runRebuildScan,
   'token-check': runTokenCheck,
+  'capacity-refresh': runCapacityRefresh,
   'reservation-sweep': runReservationSweep,
   'trash-purge': runTrashPurge,
   'metadata-backup': runMetadataBackupTask,
@@ -235,5 +293,6 @@ export async function processHousekeeping(data: HousekeepingJobData): Promise<vo
   // on every ping, so the history is tidied exactly as often as it grows, with no extra job.
   if (data.task === 'key-rewrap') {
     await trimRunHistory().catch(() => console.warn('Could not trim the maintenance history.'));
+    await trimAuditLog().catch(() => console.warn('Could not trim the admin audit log.'));
   }
 }

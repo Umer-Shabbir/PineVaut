@@ -6,6 +6,7 @@ import { requireAdmin, requireSession, resolveAppUser } from '@/auth/middleware'
 import { renderOAuthBridge } from '@/lib/oauthBridge';
 import * as accountsService from '@/services/accounts';
 import * as accountLinks from '@/services/accountLinks';
+import { recordAdminAction } from '@/services/audit';
 import * as storage from '@/services/storage';
 
 export const accountsRouter = Router();
@@ -34,7 +35,21 @@ accountsRouter.get('/oauth/callback', async (req, res) => {
       return;
     }
     const params = callbackQuerySchema.parse(req.query);
-    renderOAuthBridge(res, await accountLinks.completeAccountLink(admin.id, params));
+    const outcome = await accountLinks.completeAccountLink(admin.id, params);
+
+    // Recorded here rather than in the service, because this is the one place that knows *which admin* the
+    // consent belonged to and whether it was an add or a renewal — and because a failed consent is not an
+    // admin action, so only the successful branch writes a row (`src/services/audit.ts`).
+    if (outcome.outcome === 'success') {
+      const account = await accountsService.getAccount(outcome.accountId);
+      await recordAdminAction(admin, {
+        action: outcome.renewed ? 'drive.renewed' : 'drive.linked',
+        subject: account.googleEmail,
+        detail: `Contributing ${account.totalBytes} bytes of capacity, owned by ${account.ownerName}.`,
+      });
+    }
+
+    renderOAuthBridge(res, outcome);
   } catch (err) {
     // Safe to log: src/drive/client.ts converts every googleapis failure into an UpstreamError
     // before it can get here, so no error carrying a token reaches this line (AGENTS.md §2 #5).
@@ -62,6 +77,15 @@ function toDto(account: Awaited<ReturnType<typeof accountsService.getAccount>>) 
     totalBytes: account.totalBytes,
     usedBytes: account.usedBytes,
     status: toStatusDto(account.status),
+    /**
+     * Paused travels **beside** the status rather than inside it, exactly as it does in the database
+     * (§4 `google_accounts.paused_at`). The card can then say both things when both are true — a Drive whose
+     * permission has lapsed *and* which an admin had paused is two facts, and collapsing them into one pill
+     * would lose whichever the admin needs.
+     */
+    pausedAt: account.pausedAt?.toISOString() ?? null,
+    /** Null when this Drive follows the household headroom setting rather than carrying its own. */
+    reserveBytes: account.reserveBytes,
     linkedAt: account.linkedAt.toISOString(),
     filesWithCopyHere: account.filesWithCopyHere,
     // What PineVault holds here, which is what Screen 12's "has to be rebuilt elsewhere" refers to.
@@ -90,6 +114,44 @@ accountsRouter.get('/', async (_req, res, next) => {
 accountsRouter.get('/pool-health', async (_req, res, next) => {
   try {
     res.json(await storage.countRedundancyGaps());
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * The three facts the admin overview cannot derive from the account list and the roster: the allocation
+ * guardrail, the pool's headroom, and whether the pool's grants look like a consent screen still in
+ * *Testing* (`src/services/accounts.ts`).
+ *
+ * **Must stay above `GET /:id`**, the same Express ordering constraint `pool-health` carries.
+ *
+ * A new route rather than a wider `pool-health`: that endpoint's two counts are documented in §8 and read by
+ * the same screen, and changing a contract that is working buys nothing.
+ */
+accountsRouter.get('/pool-report', async (_req, res, next) => {
+  try {
+    res.json(await accountsService.getPoolReport());
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * Evens out how full the pooled Drives are (ARCHITECTURE.md §7 "rebalancing"). `202`, because nothing has
+ * happened by the time this returns — moving bytes between Drives is queue work (golden rule §2 #7).
+ *
+ * **Above `GET /:id`** for the same reason as everything else with a literal path on this router.
+ */
+accountsRouter.post('/rebalance', async (req, res, next) => {
+  try {
+    const started = await accountsService.beginPoolRebalance();
+    await recordAdminAction(req.authUser!, {
+      action: 'pool.rebalance-started',
+      subject: 'the pool',
+      detail: `The Drives were ${started.spreadPercent}% apart, against a tolerance of ${started.tolerancePercent}%.`,
+    });
+    res.status(202).json(started);
   } catch (err) {
     next(err);
   }
@@ -129,7 +191,16 @@ accountsRouter.get('/:id', async (req, res, next) => {
 accountsRouter.delete('/:id', async (req, res, next) => {
   try {
     const { id } = idParamSchema.parse(req.params);
+    const account = await accountsService.getAccount(id);
     const outcome = await accountsService.beginAccountRemoval(id);
+    await recordAdminAction(req.authUser!, {
+      action: 'drive.removal-started',
+      subject: account.googleEmail,
+      detail:
+        outcome.status === 'removed'
+          ? 'It held nothing, so it left the pool immediately.'
+          : `${outcome.copies} copies have to be rebuilt on the other Drives first.`,
+    });
     if (outcome.status === 'removed') {
       res.status(204).end();
       return;
@@ -150,6 +221,72 @@ accountsRouter.post('/:id/renew', async (req, res, next) => {
   try {
     const { id } = idParamSchema.parse(req.params);
     res.json(await accountLinks.startAccountRenewal(req.authUser!.id, id));
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * Pausing and resuming a Drive (ARCHITECTURE.md §7 "pausing", Screens.md Screen 10).
+ *
+ * Two routes rather than one taking a boolean, because they are two different acts to an admin and they carry
+ * different weight: pausing can be refused (it would take the pool below the replica count) and resuming
+ * never can. A single `PATCH` with a flag would have one of its two directions able to fail for reasons that
+ * do not apply to the other.
+ */
+accountsRouter.post('/:id/pause', async (req, res, next) => {
+  try {
+    const { id } = idParamSchema.parse(req.params);
+    const account = await accountsService.getAccount(id);
+    await accountsService.pauseAccount(id);
+    await recordAdminAction(req.authUser!, {
+      action: 'drive.paused',
+      subject: account.googleEmail,
+      detail: 'No new copies will be written to this Drive. What it already holds stays readable.',
+    });
+    res.json({ account: toDto(await accountsService.getAccount(id)) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+accountsRouter.post('/:id/resume', async (req, res, next) => {
+  try {
+    const { id } = idParamSchema.parse(req.params);
+    const account = await accountsService.getAccount(id);
+    await accountsService.resumeAccount(id);
+    await recordAdminAction(req.authUser!, { action: 'drive.resumed', subject: account.googleEmail });
+    res.json({ account: toDto(await accountsService.getAccount(id)) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * This Drive's own headroom (`google_accounts.reserve_bytes`, ARCHITECTURE.md §11).
+ *
+ * `null` is a real value in the body and means "follow the household setting" — which is different from
+ * setting the number that setting currently holds, because it keeps following it as it moves. So the schema
+ * admits null rather than treating it as an omission, the same way `/api/me/preferences` admits it for
+ * `defaultSpace`.
+ */
+const reserveSchema = z.object({ reserveBytes: z.number().int().nonnegative().nullable() });
+
+accountsRouter.patch('/:id/reserve', async (req, res, next) => {
+  try {
+    const { id } = idParamSchema.parse(req.params);
+    const { reserveBytes } = reserveSchema.parse(req.body);
+    const account = await accountsService.getAccount(id);
+    await accountsService.setAccountReserve(id, reserveBytes);
+    await recordAdminAction(req.authUser!, {
+      action: 'drive.headroom-changed',
+      subject: account.googleEmail,
+      detail:
+        reserveBytes === null
+          ? 'This Drive now follows the household headroom setting.'
+          : `PineVault will leave ${reserveBytes} bytes free on this Drive.`,
+    });
+    res.json({ account: toDto(await accountsService.getAccount(id)) });
   } catch (err) {
     next(err);
   }

@@ -4,7 +4,7 @@
 // This is the layer between the job runner and src/drive/client.ts: it decrypts the account tokens,
 // picks target Drives, and keeps `google_accounts.used_bytes` honest. The Drive client stays free
 // of database access; this module stays free of Google API calls beyond delegating to it.
-import { and, desc, eq, gte, inArray, ne, notInArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, ne, notInArray, sql } from 'drizzle-orm';
 import { db } from '@/db';
 import { chunkLocations, chunks, googleAccounts, nodes } from '@/db/schema';
 import { CHUNK_OVERHEAD_BYTES, sealedSizeOf } from '@/lib/chunkCrypto';
@@ -49,21 +49,60 @@ export async function driveReserveBytes(): Promise<number> {
 }
 
 /**
+ * The reserve in force for each account, as SQL: its own override if it has one, otherwise the
+ * household setting (ARCHITECTURE.md §11, `google_accounts.reserve_bytes`).
+ *
+ * `coalesce` rather than a value copied onto every row at save time, so a household that moves the
+ * setting moves every Drive that has not asked for something different — which is what "no override"
+ * has to mean if the setting is to remain a setting.
+ */
+export function effectiveReserveBytes(householdReserveBytes: number) {
+  return sql<number>`coalesce(${googleAccounts.reserveBytes}, ${householdReserveBytes})`;
+}
+
+/**
  * The free space on an account that PineVault is allowed to use, as SQL: what Drive reports free, less
- * the reserve above, floored at zero.
+ * the reserve in force for that Drive specifically, floored at zero.
  *
  * One expression shared by the allocator and the removal preflight (`src/services/accounts.ts`) rather
  * than written twice — the two have to agree, or a removal is approved against room the allocator will
  * then refuse to use, and the evacuation stalls part-way through with the Drive already marked
- * `leaving`.
+ * `leaving`. That is also why the per-Drive override lives *inside* this expression rather than being
+ * resolved by each caller: a second place that decides what a reserve is, is a second answer.
  */
-export function usableFreeBytes(reserveBytes: number) {
-  return sql<number>`greatest(${googleAccounts.totalBytes} - ${googleAccounts.usedBytes} - ${reserveBytes}, 0)`;
+export function usableFreeBytes(householdReserveBytes: number) {
+  return sql<number>`greatest(${googleAccounts.totalBytes} - ${googleAccounts.usedBytes} - ${effectiveReserveBytes(householdReserveBytes)}, 0)`;
+}
+
+/**
+ * The accounts the allocator is allowed to write to: the grant works, and nobody has paused it
+ * (`google_accounts.paused_at`, ARCHITECTURE.md §7 "pausing").
+ *
+ * Exported and shared rather than repeated, for the same reason {@link usableFreeBytes} is. The removal
+ * preflight counts "how many other Drives could take this one's copies" and the rebalance picks donors
+ * and recipients from the same set — a filter that disagreed with the allocator's would approve work the
+ * allocator then refuses, which is the failure mode that leaves a Drive marked `leaving` forever.
+ *
+ * A **paused Drive is still read from.** It holds the household's files; a download, the rebuild's source
+ * copy and an evacuation reading through it all go on working, because refusing to read a paused Drive
+ * would make a pause into data loss.
+ */
+export function allocatableAccount() {
+  // A raw fragment rather than `and(eq(...), isNull(...))` so it can be embedded in a `case` expression
+  // as well as passed to `.where()` — the allocation summary needs it inside an aggregate
+  // (`src/services/accounts.ts`), and `and()` is typed as possibly-undefined, which a template can't take.
+  return sql`${googleAccounts.status} = 'active' and ${googleAccounts.pausedAt} is null`;
 }
 
 export interface ChunkPlacement {
   googleAccountId: string;
   remotePath: string;
+  /**
+   * How long this copy's upload to Google took, in milliseconds — recorded on the row so the storage
+   * report can average it over any window (`chunk_locations.placed_ms`). Absent when the placement is
+   * being *read* rather than written, which is most of this module's uses of this shape.
+   */
+  placedMs?: number;
 }
 
 /**
@@ -153,7 +192,7 @@ async function chooseTargets(byteSize: number, excludeAccountIds: string[]): Pro
     .from(googleAccounts)
     .where(
       and(
-        eq(googleAccounts.status, 'active'),
+        allocatableAccount(),
         gte(freeBytes, byteSize),
         excludeAccountIds.length > 0 ? notInArray(googleAccounts.id, excludeAccountIds) : undefined,
       ),
@@ -177,7 +216,16 @@ export async function countActiveAccountsWithRoom(byteSize: number): Promise<num
   const [row] = await db
     .select({ count: sql<string>`count(*)` })
     .from(googleAccounts)
-    .where(and(eq(googleAccounts.status, 'active'), gte(freeBytes, byteSize)));
+    .where(and(allocatableAccount(), gte(freeBytes, byteSize)));
+  return Number(row?.count ?? 0);
+}
+
+/** Drives an admin has paused (`google_accounts.paused_at`) — what a refusal has to mention. */
+export async function countPausedAccounts(): Promise<number> {
+  const [row] = await db
+    .select({ count: sql<string>`count(*)` })
+    .from(googleAccounts)
+    .where(and(eq(googleAccounts.status, 'active'), sql`${googleAccounts.pausedAt} is not null`));
   return Number(row?.count ?? 0);
 }
 
@@ -197,24 +245,54 @@ export async function placeChunk(chunkId: string, blob: Buffer): Promise<ChunkPl
     // Names the reserve when one is set, because otherwise this refusal is unexplainable from a Drive
     // that visibly has gigabytes left (DESIGN.md §6.5 — a refusal has to say what would fix it).
     const reserve = await driveReserveBytes();
+    const paused = await countPausedAccounts();
     throw new ConflictError(
       `This file needs room on ${wanted} different Drives in the pool and there aren't ${wanted} with space right now.` +
-        (reserve > 0 ? ' Each Drive is also being kept partly free by a household setting.' : ''),
+        (reserve > 0 ? ' Each Drive is also being kept partly free by a household setting.' : '') +
+        // A paused Drive with gigabytes free is the one way this refusal is otherwise unexplainable: the
+        // admin can see the space and the app is declining to use it, on purpose (DESIGN.md §6.5 — a
+        // refusal has to name what would fix it).
+        (paused > 0
+          ? ` ${paused === 1 ? 'One Drive is paused' : `${paused} Drives are paused`} and is not being written to.`
+          : ''),
     );
   }
 
   const placements: ChunkPlacement[] = [];
   for (const [copyIndex, accountId] of targets.entries()) {
-    const session = await driveSession(accountId);
-    const remotePath = await drive.uploadChunk(
-      session,
-      `${chunkId}-${copyIndex}`,
-      blob,
-      persistRefreshedToken(accountId),
-    );
-    placements.push({ googleAccountId: accountId, remotePath });
+    placements.push(await writeCopyTo(chunkId, blob, accountId, copyIndex));
   }
   return placements;
+}
+
+/**
+ * Uploads one copy of an already-encrypted chunk to one named Drive and times it.
+ *
+ * The single place a copy is written, shared by the three callers that need one — a new file
+ * ({@link placeChunk}), a missing copy being restored ({@link addChunkCopy}) and a copy being moved to
+ * even out the pool ({@link moveCopyTo}). Nothing is recorded in the database here: each caller commits
+ * the row in the transaction that also charges the account, so a process that dies mid-write leaves a
+ * surplus blob on Drive rather than a row pointing at nothing.
+ *
+ * The timing is wall-clock around the Drive call only, so it measures Google and the network rather than
+ * this process's own chunking and encryption. That is the figure worth reporting: it is the one an admin
+ * cannot do anything about except by noticing it.
+ */
+async function writeCopyTo(
+  chunkId: string,
+  blob: Buffer,
+  accountId: string,
+  copyIndex: number,
+): Promise<ChunkPlacement> {
+  const session = await driveSession(accountId);
+  const startedAt = Date.now();
+  const remotePath = await drive.uploadChunk(
+    session,
+    `${chunkId}-${copyIndex}`,
+    blob,
+    persistRefreshedToken(accountId),
+  );
+  return { googleAccountId: accountId, remotePath, placedMs: Date.now() - startedAt };
 }
 
 /** Pulls one copy back, trying each location before giving up — that is what the second copy is for. */
@@ -266,6 +344,7 @@ export async function commitChunks(nodeId: string, stored: StoredChunk[]): Promi
           chunkId: chunk.id,
           googleAccountId: placement.googleAccountId,
           remotePath: placement.remotePath,
+          placedMs: placement.placedMs ?? null,
         });
         await tx
           .update(googleAccounts)
@@ -455,23 +534,31 @@ async function addChunkCopy(
   );
   if (!target) return null;
 
-  const session = await driveSession(target);
-  const remotePath = await drive.uploadChunk(
-    session,
-    `${chunkId}-${holders.length + 1}`,
-    blob,
-    persistRefreshedToken(target),
-  );
+  const placement = await writeCopyTo(chunkId, blob, target, holders.length + 1);
+  await recordCopy(chunkId, placement, blob.length);
+  return placement;
+}
 
+/**
+ * Records a copy that has already reached Drive: the location row and the account's charge, in one
+ * transaction so the pool's books can never say a Drive is holding something it has no row for.
+ *
+ * The charge is the **ciphertext** length, which is what the Drive actually spends — the same figure
+ * {@link commitChunks} uses and the same one {@link releaseStoredLocations} credits back.
+ */
+async function recordCopy(chunkId: string, placement: ChunkPlacement, storedBytes: number): Promise<void> {
   await db.transaction(async (tx) => {
-    await tx.insert(chunkLocations).values({ chunkId, googleAccountId: target, remotePath });
+    await tx.insert(chunkLocations).values({
+      chunkId,
+      googleAccountId: placement.googleAccountId,
+      remotePath: placement.remotePath,
+      placedMs: placement.placedMs ?? null,
+    });
     await tx
       .update(googleAccounts)
-      .set({ usedBytes: sql`${googleAccounts.usedBytes} + ${blob.length}` })
-      .where(eq(googleAccounts.id, target));
+      .set({ usedBytes: sql`${googleAccounts.usedBytes} + ${storedBytes}` })
+      .where(eq(googleAccounts.id, placement.googleAccountId));
   });
-
-  return { googleAccountId: target, remotePath };
 }
 
 /**
@@ -738,4 +825,347 @@ export async function rebuildUnderReplicatedChunks(limit = 50): Promise<RebuildR
   }
 
   return report;
+}
+
+// ── Evening out the pool (ARCHITECTURE.md §7 "rebalancing") ─────────────────
+
+/** One allocatable Drive, as the rebalance sees it. */
+interface FillReading {
+  id: string;
+  totalBytes: number;
+  usedBytes: number;
+  /** 0–100. How full the *Drive* is, which is what the reserve and the owner both care about. */
+  fillPercent: number;
+  usableFreeBytes: number;
+}
+
+export interface RebalanceReport {
+  /** Copies physically relocated this pass. */
+  moved: number;
+  /** Ciphertext bytes those copies accounted for. */
+  bytesMoved: number;
+  /** Percentage points between the fullest and emptiest allocatable Drive, after this pass. */
+  spreadPercent: number;
+  tolerancePercent: number;
+  /** Still outside tolerance, so another pass would move more. The job re-queues itself on this. */
+  moreToDo: boolean;
+  /**
+   * Copies looked at and left alone — the emptiest Drive already holds that chunk, or has no room for it.
+   * Reported rather than skipped silently: a rebalance that moved nothing because every candidate was
+   * already covered is a different fact from one that found the pool even.
+   */
+  skipped: number;
+}
+
+/**
+ * Fill levels across the Drives the allocator would write to, emptiest last.
+ *
+ * **Fill as a percentage, not as bytes**, and this is the whole measure the rebalance is built on: a
+ * 15 GiB Drive and a 2 TiB Drive holding the same number of bytes are not balanced in any sense a
+ * household cares about — one is nearly full and the other is nearly empty. Evening out *shares* is what
+ * keeps the small Drive from being the thing that refuses the next upload.
+ *
+ * It reads `used_bytes`, which includes the owner's own files (ARCHITECTURE.md §4), because that is what
+ * decides whether their Google account is about to stop working — the same figure the reserve protects
+ * and the same one `chooseTargets` ranks by. A Drive whose owner has filled it themselves is *full*, and
+ * a rebalance that measured only PineVault's own bytes would keep pushing copies onto it.
+ */
+async function readFillLevels(): Promise<FillReading[]> {
+  const freeBytes = usableFreeBytes(await driveReserveBytes());
+  const rows = await db
+    .select({
+      id: googleAccounts.id,
+      totalBytes: googleAccounts.totalBytes,
+      usedBytes: googleAccounts.usedBytes,
+      free: freeBytes,
+    })
+    .from(googleAccounts)
+    .where(allocatableAccount())
+    .orderBy(asc(freeBytes));
+
+  return rows.map((row) => ({
+    id: row.id,
+    totalBytes: row.totalBytes,
+    usedBytes: row.usedBytes,
+    // A Drive reporting no capacity is treated as full rather than as empty: it cannot be a recipient,
+    // and calling it 0% would make it the permanent target of every move.
+    fillPercent: row.totalBytes > 0 ? (row.usedBytes / row.totalBytes) * 100 : 100,
+    usableFreeBytes: Number(row.free),
+  }));
+}
+
+function spreadOf(readings: FillReading[]): number {
+  if (readings.length < 2) return 0;
+  const fills = readings.map((r) => r.fillPercent);
+  return Math.max(...fills) - Math.min(...fills);
+}
+
+/**
+ * Moves one copy from one named Drive to another named Drive.
+ *
+ * The targeted sibling of {@link addChunkCopy}, and deliberately *not* built on `relocateCopy`: that
+ * function's first act is to check whether the chunk is already covered elsewhere and skip the write if
+ * it is — which is correct for an evacuation, where the departing copy is surplus, and catastrophic here,
+ * where every chunk is fully replicated by definition and skipping the write would delete a copy and
+ * write nothing.
+ *
+ * The new copy is written **before** the old one is taken away, the same ordering `relocateCopy` and
+ * `rewrapChunk` both argue for: a process killed in between leaves the chunk with one copy too many,
+ * which costs a little space, where the reverse leaves it with one too few.
+ */
+async function moveCopyTo(
+  fromAccountId: string,
+  toAccountId: string,
+  copy: { id: string; chunkId: string; remotePath: string; plaintextBytes: number },
+): Promise<number> {
+  const storedBytes = sealedSizeOf(copy.plaintextBytes);
+
+  // Read through every holder rather than only the copy being moved, so one flaky Drive doesn't stall a
+  // rebalance that has a perfectly good second copy to read from (the same argument `addChunkCopy` makes).
+  const blob = await fetchChunkBlob(await locationsOf(copy.chunkId));
+
+  const placement = await writeCopyTo(copy.chunkId, blob, toAccountId, 0);
+  await recordCopy(copy.chunkId, placement, storedBytes);
+
+  await releaseStoredLocations([
+    { googleAccountId: fromAccountId, remotePath: copy.remotePath, sizeBytes: storedBytes },
+  ]);
+  await db.delete(chunkLocations).where(eq(chunkLocations.id, copy.id));
+
+  return storedBytes;
+}
+
+/**
+ * One pass of evening out how full the pooled Drives are (ARCHITECTURE.md §7 "rebalancing",
+ * DESIGN.md §4.12).
+ *
+ * **Why this needs to exist at all.** `chooseTargets` already prefers the emptiest Drives for every new
+ * chunk, so a pool that grew evenly stays even without help. What nothing revisits is a copy already
+ * placed — so a Drive added late, a Drive paused for a month, or an evacuation that piled one Drive's
+ * contents onto its neighbour leaves an imbalance that persists for as long as the household keeps its
+ * files. Until now the only way to move a placed copy was to take a Drive out of the pool entirely.
+ *
+ * **It never changes how many copies a file has.** Each move writes then deletes, and the recipient is
+ * chosen from the Drives that do *not* already hold that chunk, so `replicaCount` different accounts is
+ * true before the move, during it (with one extra) and after. That is what makes this safe to interrupt:
+ * a pass killed half way has moved some copies and left the rest, and the next pass measures the pool as
+ * it is rather than as it was.
+ *
+ * Bounded per pass, like the evacuation and for the same reason: each move is a download plus an upload
+ * plus a delete against Google, on a process with 512 MB that is also serving HTTP (§9). The caller
+ * re-queues while `moreToDo`.
+ */
+export async function rebalancePool(batchSize = 10): Promise<RebalanceReport> {
+  const tolerancePercent = await getSetting('rebalanceTolerancePercent');
+  let readings = await readFillLevels();
+  const report: RebalanceReport = {
+    moved: 0,
+    bytesMoved: 0,
+    spreadPercent: Math.round(spreadOf(readings)),
+    tolerancePercent,
+    moreToDo: false,
+    skipped: 0,
+  };
+
+  // Two Drives is the minimum for the word to mean anything, and a pool inside tolerance is the answer
+  // rather than a reason to move something: moving a copy costs real bandwidth and buys nothing here.
+  if (readings.length < 2 || spreadOf(readings) <= tolerancePercent) return report;
+
+  for (let attempt = 0; attempt < batchSize; attempt += 1) {
+    const fullest = readings.reduce((worst, r) => (r.fillPercent > worst.fillPercent ? r : worst));
+    const emptiest = readings.reduce((best, r) => (r.fillPercent < best.fillPercent ? r : best));
+    if (fullest.id === emptiest.id) break;
+    // Recomputed from the running in-memory figures after every move rather than re-queried, so a pass
+    // stops the moment it has done enough instead of overshooting into the opposite imbalance.
+    if (fullest.fillPercent - emptiest.fillPercent <= tolerancePercent) break;
+
+    // A copy on the donor whose chunk the recipient does not already hold. Asked as one query per move
+    // rather than a batch read up front, because each move changes the answer for the next.
+    const [candidate] = await db
+      .select({
+        id: chunkLocations.id,
+        chunkId: chunkLocations.chunkId,
+        remotePath: chunkLocations.remotePath,
+        plaintextBytes: chunks.sizeBytes,
+      })
+      .from(chunkLocations)
+      .innerJoin(chunks, eq(chunks.id, chunkLocations.chunkId))
+      .where(
+        and(
+          eq(chunkLocations.googleAccountId, fullest.id),
+          sql`not exists (
+            select 1 from ${chunkLocations} held
+            where held.chunk_id = ${chunkLocations.chunkId} and held.google_account_id = ${emptiest.id}
+          )`,
+        ),
+      )
+      .limit(1);
+
+    if (!candidate) {
+      // The emptiest Drive already holds a copy of everything the fullest one has. Nothing about that is
+      // wrong — it is a small pool with heavy replication — and there is no third Drive to try that
+      // wouldn't need this whole loop rewritten as a search. Reported, not retried.
+      report.skipped += 1;
+      break;
+    }
+
+    const storedBytes = sealedSizeOf(candidate.plaintextBytes);
+    if (storedBytes > emptiest.usableFreeBytes) {
+      report.skipped += 1;
+      break;
+    }
+
+    await moveCopyTo(fullest.id, emptiest.id, candidate);
+    report.moved += 1;
+    report.bytesMoved += storedBytes;
+
+    readings = readings.map((r) => {
+      if (r.id === fullest.id) {
+        const usedBytes = Math.max(r.usedBytes - storedBytes, 0);
+        return {
+          ...r,
+          usedBytes,
+          fillPercent: r.totalBytes > 0 ? (usedBytes / r.totalBytes) * 100 : 100,
+          usableFreeBytes: r.usableFreeBytes + storedBytes,
+        };
+      }
+      if (r.id === emptiest.id) {
+        const usedBytes = r.usedBytes + storedBytes;
+        return {
+          ...r,
+          usedBytes,
+          fillPercent: r.totalBytes > 0 ? (usedBytes / r.totalBytes) * 100 : 100,
+          usableFreeBytes: Math.max(r.usableFreeBytes - storedBytes, 0),
+        };
+      }
+      return r;
+    });
+  }
+
+  // Re-read rather than trusting the running figures for what is reported and for whether to come back:
+  // an upload that landed during this pass has changed the pool, and the caller's decision to queue
+  // another pass should be made against what is really there.
+  const after = await readFillLevels();
+  report.spreadPercent = Math.round(spreadOf(after));
+  report.moreToDo = report.moved > 0 && spreadOf(after) > tolerancePercent;
+  return report;
+}
+
+// ── Keeping capacity current (ARCHITECTURE.md §5, §8 `capacity-refresh`) ────
+
+export interface CapacityRefreshReport {
+  checked: number;
+  /** Drives whose reported size or usage had changed since it was last read. */
+  changed: number;
+  /** Drives Google couldn't be asked about, or that report no storage limit. Left exactly as they were. */
+  unreadable: number;
+  /** Net change in the pool's total capacity, in bytes — signed, because a plan can be given up too. */
+  capacityDeltaBytes: number;
+}
+
+/**
+ * Re-reads each pooled Drive's real size and usage from Google (`about.get`).
+ *
+ * **The gap this closes.** Capacity was read at link time and on renewal and nowhere else
+ * (ARCHITECTURE.md §5), so a member who upgraded to Google One contributed nothing extra to the pool
+ * until somebody re-linked their Drive, and a member whose own photos had grown was credited with room
+ * the allocator would then fail to use. Both are silent: the Accounts screen shows a figure that was
+ * true once, with nothing to say it is stale.
+ *
+ * **Both figures, never one.** `chooseTargets` ranks candidates by `total_bytes - used_bytes`, so writing
+ * a fresh limit next to a usage last measured months ago produces a free-space number that is wrong by
+ * however much the owner's own Drive has grown — and looks freshly measured. This is the same argument
+ * `completeAccountRenewal` already makes for updating the pair together.
+ *
+ * Only `active` Drives are asked. A `revoked` grant cannot be read at all, an `error` Drive is not
+ * answering, and a `leaving` one is being emptied and its capacity has stopped being part of the pool's
+ * arithmetic. A **paused** Drive *is* asked: it is still holding the household's files and still counts
+ * toward capacity — the pause only stops new copies going there.
+ */
+export async function refreshAccountCapacity(): Promise<CapacityRefreshReport> {
+  const accounts = await db
+    .select({
+      id: googleAccounts.id,
+      totalBytes: googleAccounts.totalBytes,
+      usedBytes: googleAccounts.usedBytes,
+    })
+    .from(googleAccounts)
+    .where(eq(googleAccounts.status, 'active'));
+
+  const report: CapacityRefreshReport = { checked: 0, changed: 0, unreadable: 0, capacityDeltaBytes: 0 };
+
+  for (const account of accounts) {
+    report.checked += 1;
+
+    let snapshot: drive.DriveSnapshot;
+    try {
+      const session = await driveSession(account.id);
+      snapshot = await drive.readDriveSnapshot({
+        accessToken: session.accessToken,
+        refreshToken: session.refreshToken,
+      });
+    } catch {
+      // Deliberately silent about the cause and deliberately not a status change. `driveSession` already
+      // marks a Drive whose stored token will not decrypt, and `token-check` (§8) owns the question of
+      // whether a grant still works — a capacity read failing is not evidence about the grant, and two
+      // jobs writing the same column from different evidence is how a pool flaps.
+      report.unreadable += 1;
+      continue;
+    }
+
+    // No storage limit is the Workspace-pooled-storage case (§5 `unreadable_quota`): its capacity cannot
+    // be computed, and writing zero would take the whole Drive out of the pool's arithmetic.
+    if (snapshot.totalBytes === null) {
+      report.unreadable += 1;
+      continue;
+    }
+    if (snapshot.totalBytes === account.totalBytes && snapshot.usedBytes === account.usedBytes) continue;
+
+    await db
+      .update(googleAccounts)
+      .set({ totalBytes: snapshot.totalBytes, usedBytes: snapshot.usedBytes })
+      .where(eq(googleAccounts.id, account.id));
+    report.changed += 1;
+    report.capacityDeltaBytes += snapshot.totalBytes - account.totalBytes;
+  }
+
+  return report;
+}
+
+/**
+ * What PineVault holds on every pooled Drive, in one query — the per-Drive half of the storage report's
+ * sample (`src/services/storageReport.ts`).
+ *
+ * Lives here rather than there because it is the same `chunk_locations` arithmetic
+ * {@link measureAccountLoad} does for one account, and two places computing "what is on this Drive"
+ * differently is exactly what ARCHITECTURE.md §4's note about `used_bytes` warns against.
+ */
+export async function measurePoolLoad(): Promise<
+  { googleAccountId: string; totalBytes: number; usedBytes: number; storedBytes: number; copies: number }[]
+> {
+  const rows = await db
+    .select({
+      googleAccountId: googleAccounts.id,
+      totalBytes: googleAccounts.totalBytes,
+      usedBytes: googleAccounts.usedBytes,
+      copies: sql<string>`count(${chunkLocations.id})`,
+      plaintextBytes: sql<string>`coalesce(sum(${chunks.sizeBytes}), 0)`,
+    })
+    .from(googleAccounts)
+    .leftJoin(chunkLocations, eq(chunkLocations.googleAccountId, googleAccounts.id))
+    .leftJoin(chunks, eq(chunks.id, chunkLocations.chunkId))
+    .groupBy(googleAccounts.id, googleAccounts.totalBytes, googleAccounts.usedBytes);
+
+  return rows.map((row) => {
+    const copies = Number(row.copies);
+    return {
+      googleAccountId: row.googleAccountId,
+      totalBytes: row.totalBytes,
+      usedBytes: row.usedBytes,
+      // Ciphertext, matching what the pool was charged: `chunks.size_bytes` is plaintext, so the GCM tag
+      // has to be added back on per copy (the same correction `collectStoredLocations` makes).
+      storedBytes: Number(row.plaintextBytes) + copies * CHUNK_OVERHEAD_BYTES,
+      copies,
+    };
+  });
 }

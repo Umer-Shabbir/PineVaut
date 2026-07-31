@@ -18,6 +18,16 @@
   min-width: 0;
 }
 
+/* Health and paused are two independent facts, so the header holds two pills rather than one. Wraps
+   because a narrow card must not squash the address to fit them on one line. */
+.pv-account-card__pills {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
 .pv-account-card__email {
   margin: 0;
   font-size: var(--text-base);
@@ -55,6 +65,33 @@
   color: var(--text-secondary);
   font-size: var(--text-sm);
   line-height: var(--leading-body);
+}
+
+/* Shown while a Drive is paused. Neutral surface rather than the info tint the leaving note uses: an admin
+   deliberately paused this, so it is a state to read rather than an event in progress. */
+.pv-account-card__paused {
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: var(--leading-body);
+}
+
+.pv-account-card__headroom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.pv-account-card__headroom-text {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--text-muted);
 }
 
 .pv-account-card__footer {

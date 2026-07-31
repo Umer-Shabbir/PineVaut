@@ -8,7 +8,13 @@ import { eq } from 'drizzle-orm';
 import { auth } from '@/auth';
 import { db } from '@/db';
 import { users } from '@/db/schema';
-import { PasswordChangeRequiredError, ForbiddenError, UnauthorizedError } from '@/lib/errors';
+import {
+  AccountSuspendedError,
+  PasswordChangeRequiredError,
+  ForbiddenError,
+  ReadOnlyError,
+  UnauthorizedError,
+} from '@/lib/errors';
 
 export interface AppUser {
   id: string;
@@ -18,6 +24,18 @@ export interface AppUser {
   quotaBytes: number;
   /** Their password was set by an admin; they can reach nothing until they replace it (Screen 3). */
   mustChangePassword: boolean;
+  /**
+   * An admin has switched this account off (`users.suspended_at`, ARCHITECTURE.md §5). Their files are
+   * untouched — this is the reversible sibling of removal, and it is our own concept rather than Better
+   * Auth's `banned` column, whose endpoint §5 closed after an audit.
+   */
+  suspended: boolean;
+  /** Browsing and downloading only: nothing that adds or destroys bytes (`users.read_only_at`). */
+  readOnly: boolean;
+  /** Largest single file this member may upload, or null for no limit. Enforced in `reserveUpload`. */
+  maxUploadBytes: number | null;
+  /** Where their allowance warnings start, short of a refusal. Advisory: nothing is refused for it. */
+  softQuotaBytes: number | null;
 }
 
 /**
@@ -41,6 +59,10 @@ export async function resolveAppUserFromHeaders(headers: Headers): Promise<AppUs
     role: appUser.role,
     quotaBytes: appUser.quotaBytes,
     mustChangePassword: appUser.mustChangePassword,
+    suspended: appUser.suspendedAt !== null,
+    readOnly: appUser.readOnlyAt !== null,
+    maxUploadBytes: appUser.maxUploadBytes,
+    softQuotaBytes: appUser.softQuotaBytes,
   };
 }
 
@@ -59,6 +81,10 @@ export async function requireSession(req: Request, _res: Response, next: NextFun
   try {
     const appUser = await resolveAppUser(req);
     if (!appUser) throw new UnauthorizedError();
+    // Suspension is checked *before* the password gate, because it is the stronger fact: a suspended member
+    // choosing a new password would be completing a setup that still leaves them refused everywhere, which
+    // is a worse experience than being told the truth first (ARCHITECTURE.md §5).
+    if (appUser.suspended) throw new AccountSuspendedError();
     if (appUser.mustChangePassword) throw new PasswordChangeRequiredError();
 
     req.authUser = appUser;
@@ -69,6 +95,28 @@ export async function requireSession(req: Request, _res: Response, next: NextFun
 }
 
 /**
+ * Refuses the acts that change what the pool is holding, for a member an admin has put in read-only
+ * (`users.read_only_at`, DESIGN.md §4.12).
+ *
+ * Mounted **after** `requireSession` on the specific routes that add or destroy bytes — upload, copy,
+ * delete, purge, empty the trash — rather than on a whole router, because that is where the line is drawn
+ * and drawing it anywhere else would make read-only mean something the docs do not say. Browsing,
+ * downloading, renaming, moving, starring and organising spaces are all deliberately untouched: none of
+ * them can cost anybody a file.
+ *
+ * The tus endpoint re-applies this by hand (`src/routes/upload.ts`), because tus is mounted above the
+ * router and every concern the router applies as middleware has to be re-applied inside its hooks — the
+ * same lesson §5 records about the password gate, which was untrue of exactly that route.
+ */
+export function denyWhenReadOnly(req: Request, _res: Response, next: NextFunction): void {
+  if (req.authUser?.readOnly) {
+    next(new ReadOnlyError());
+    return;
+  }
+  next();
+}
+
+/**
  * The same session check without the password gate, for the two places that have to work *while* the
  * gate is up: reading your own profile (so the app can discover it needs to show Screen 3) and setting
  * the password that lifts it.
@@ -76,6 +124,11 @@ export async function requireSession(req: Request, _res: Response, next: NextFun
  * Enforcing the gate in the middleware rather than only in the UI is the point. Screens.md Screen 3
  * says there is no way past that screen; a temporary password handed over in person shouldn't buy
  * lasting access to the API just because the browser was bypassed (golden rule §2 #4).
+ *
+ * **A suspended member is let through here too**, and for the identical reason: `/api/me` is how the app
+ * discovers *why* it is being refused, and a member who cannot be told gets a blank app with no
+ * explanation (DESIGN.md §6.5). It buys nothing — this reads their own profile, and the writes beneath it
+ * are behind the ordinary `requireSession`, which refuses them.
  */
 export async function requireSessionAllowingPasswordChange(
   req: Request,

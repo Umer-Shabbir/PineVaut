@@ -17,6 +17,7 @@ import { processChunkCleanup, processUpload } from '@/jobs/uploadProcessor';
 import { processAccountEvacuation } from '@/jobs/accountEvacuation';
 import { processNodeCopy } from '@/jobs/nodeCopy';
 import { processHousekeeping } from '@/jobs/housekeeping';
+import { processPoolRebalance } from '@/jobs/poolRebalance';
 import { processRestoreDrill } from '@/jobs/restoreDrill';
 import { nodesRouter } from '@/routes/nodes';
 import { spacesRouter } from '@/routes/spaces';
@@ -25,6 +26,8 @@ import { downloadRouter } from '@/routes/download';
 import { membersRouter } from '@/routes/members';
 import { accountsRouter } from '@/routes/accounts';
 import { jobsRouter } from '@/routes/jobs';
+import { auditRouter } from '@/routes/audit';
+import { reportsRouter } from '@/routes/reports';
 import { meRouter } from '@/routes/me';
 import { cronRouter } from '@/routes/cron';
 import { invitesRouter } from '@/routes/invites';
@@ -158,6 +161,8 @@ app.use('/api/download', downloadRouter);
 app.use('/api/members', membersRouter);
 app.use('/api/accounts', accountsRouter);
 app.use('/api/jobs', jobsRouter);
+app.use('/api/audit', auditRouter);
+app.use('/api/reports', reportsRouter);
 app.use('/api/me', meRouter);
 app.use('/api/settings', settingsRouter);
 app.use('/api/maintenance', maintenanceRouter);
@@ -192,6 +197,7 @@ startJobRunner({
   onHousekeeping: processHousekeeping,
   onRestoreDrill: processRestoreDrill,
   onNodeCopy: processNodeCopy,
+  onPoolRebalance: processPoolRebalance,
 })
   .then(() => console.log('PineVault job runner started'))
   .catch((err: unknown) => {

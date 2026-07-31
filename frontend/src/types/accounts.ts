@@ -19,6 +19,23 @@ export interface PoolAccount {
   totalBytes: number;
   usedBytes: number;
   status: AccountStatus;
+  /**
+   * When an admin paused this Drive, or null. **Beside the status, not one of its values** — mirroring the
+   * database, where `paused_at` is its own column (Architecture.md §4). The two facts are independent: a
+   * Drive whose permission has lapsed *and* which was paused is both things at once, and a card that could
+   * only say one of them would hide whichever the admin needs.
+   *
+   * Paused means no new copies are written here. Everything already on it stays readable, so this is the
+   * gentle version of removal — for a Drive that is nearly full, or whose owner is away.
+   */
+  pausedAt: string | null;
+  /**
+   * How much free space PineVault leaves alone on this Drive, or null to follow the household setting.
+   *
+   * Null is a real value and is different from holding the number that setting currently reads: it keeps
+   * following it as the admin moves it (Architecture.md §11).
+   */
+  reserveBytes: number | null;
   linkedAt: string;
   /**
    * How many files currently keep one of their copies on this account. Stands

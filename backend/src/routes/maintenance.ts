@@ -18,6 +18,7 @@ import { requireAdmin, requireSession } from '@/auth/middleware';
 import { ConflictError } from '@/lib/errors';
 import { BACKUP_FILE_EXTENSION } from '@/lib/backupCrypto';
 import { HOUSEKEEPING_TASKS, QUEUE_HOUSEKEEPING, QUEUE_RESTORE_DRILL, enqueue } from '@/jobs/queue';
+import { recordAdminAction } from '@/services/audit';
 import { getRotationStatus } from '@/services/keyRotation';
 import { getMaintenanceStatus } from '@/services/maintenance';
 import { createMetadataBackup, metadataBackupSubject } from '@/services/metadataBackup';
@@ -83,6 +84,14 @@ maintenanceRouter.post('/run', async (req, res, next) => {
     if (queued.length === 0) {
       throw new ConflictError("The background worker isn't running, so maintenance can't be started right now.");
     }
+    // After the refusal, not before it: an admin action is a thing that happened, and a run nothing accepted
+    // did not happen. `maintenance_runs` records what each *pass* did; this records that a person asked for it
+    // out of schedule, which is the fact the pass itself cannot carry.
+    await recordAdminAction(req.authUser!, {
+      action: 'maintenance.run',
+      subject: task ?? 'all tasks',
+      detail: `Queued out of schedule: ${queued.join(', ')}.`,
+    });
     res.status(202).json({ queued });
   } catch (err) {
     next(err);
@@ -103,6 +112,11 @@ maintenanceRouter.post('/restore-drill', async (req, res, next) => {
     if (queued === null) {
       throw new ConflictError("The background worker isn't running, so a restore drill can't be started yet.");
     }
+    await recordAdminAction(req.authUser!, {
+      action: 'maintenance.drill-run',
+      subject: 'the pool',
+      detail: 'A restore drill was started: one file written, read back and removed, end to end.',
+    });
     res.status(202).json({ status: 'running' });
   } catch (err) {
     next(err);
@@ -122,9 +136,18 @@ maintenanceRouter.post('/restore-drill', async (req, res, next) => {
  * `no-store`, like `/api/download/*`: this is the entire index of the household's vault, and it belongs in a
  * browser cache even less than a file does.
  */
-maintenanceRouter.get('/backup', async (_req, res, next) => {
+maintenanceRouter.get('/backup', async (req, res, next) => {
   try {
     const { fileName, bytes } = await createMetadataBackup();
+    // Worth a row on its own terms: what leaves here is the entire index of the household's vault, sealed but
+    // complete, and it is the one admin action whose result outlives the app and travels off it. The file name
+    // is stamped with the date it was built, so the log can say *which* backup somebody is holding — and it is
+    // not a member's file name, which is the rule that matters (src/services/audit.ts).
+    await recordAdminAction(req.authUser!, {
+      action: 'backup.downloaded',
+      subject: fileName,
+      detail: `${bytes.length} sealed bytes were downloaded. Only the passphrase-derived key opens it.`,
+    });
     res.setHeader('Content-Type', 'application/octet-stream');
     res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
     res.setHeader('Content-Length', String(bytes.length));

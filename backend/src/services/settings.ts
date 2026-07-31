@@ -29,7 +29,7 @@ const HOUR_MS = 60 * 60 * 1000;
  * How a value is presented and edited. The frontend renders by this rather than by guessing from the
  * key name, so a new setting needs no frontend change to become editable.
  */
-export type SettingUnit = 'bytes' | 'milliseconds' | 'minutes' | 'days' | 'count';
+export type SettingUnit = 'bytes' | 'milliseconds' | 'minutes' | 'days' | 'count' | 'percent';
 
 export interface SettingDefinition {
   /** Which card it appears under on the admin Settings screen. */
@@ -100,6 +100,79 @@ export const SETTING_DEFINITIONS = {
     default: 0,
     min: 0,
     max: 512 * GiB,
+  },
+
+  /**
+   * **How far apart Drive fill levels may drift before a rebalance moves anything**
+   * (ARCHITECTURE.md §7 "rebalancing").
+   *
+   * The allocator already prefers the emptiest Drive for every new chunk, so a pool that grew evenly stays
+   * even on its own. What it cannot fix is a pool that grew *unevenly* — a Drive added late, a Drive paused
+   * for a month, an evacuation that piled one Drive's contents onto its neighbour — because nothing ever
+   * revisits a copy once it has been placed.
+   *
+   * A tolerance rather than "make them equal", and this is the load-bearing part: every move is a download
+   * plus an upload plus a delete against Google, so chasing the last percent would spend real bandwidth
+   * forever and never converge, since each move changes the average it is measured against. Ten points is
+   * wide enough that ordinary uploads never trigger it and narrow enough to notice a Drive carrying twice
+   * its share. The floor is 2 because below that the arithmetic is inside the noise of one 8 MiB chunk on a
+   * small Drive.
+   */
+  rebalanceTolerancePercent: {
+    group: 'redundancy',
+    label: 'Rebalance when Drives differ by',
+    help: 'How unevenly full the pooled Drives may become before a rebalance moves copies from the fullest to the emptiest. Lower means more even and more traffic to Google. Rebalancing never changes how many copies a file has.',
+    unit: 'percent',
+    default: 10,
+    min: 2,
+    max: 50,
+  },
+
+  /**
+   * **When the household is warned that it has promised more than it holds** (DESIGN.md §4.4's
+   * warn-don't-block, made into something that actually warns).
+   *
+   * §4.4 has always permitted over-allocation — "the pool total can be over- or under-allocated at the
+   * admin's discretion" — and the Overview has always said so once promises passed capacity. What neither had
+   * was a *threshold*: the warning arrived at the moment the pool was already over-promised, which is the
+   * moment it stops being useful. This is the number that moves it earlier.
+   *
+   * **Defaults to 100, which is exactly what the product did before it existed** — the registry's own rule
+   * (§11) that no deployment's behaviour changes by being upgraded. An admin who wants a margin sets 90; one
+   * who deliberately over-allocates and does not want to be told sets 150. It never blocks anything, at any
+   * value: that is §4.4, and a guardrail that refused would be a different decision.
+   */
+  allocationWarnPercent: {
+    group: 'members',
+    label: 'Warn when allowances reach',
+    help: 'The Overview raises a caution once everything promised to members reaches this share of what the pool actually holds. Over-allocating is allowed — this only decides when you are told. It never refuses an allowance.',
+    unit: 'percent',
+    default: 100,
+    min: 50,
+    max: 300,
+  },
+
+  /**
+   * **How often a pooled Drive's real capacity is re-read from Google** (ARCHITECTURE.md §5, §8
+   * `capacity-refresh`).
+   *
+   * Capacity was read at link time and at renewal and nowhere else, so a member who upgraded to Google One
+   * contributed nothing extra to the pool until somebody re-linked their Drive — and a member whose own files
+   * had grown was over-counted as having room the allocator would then fail to use. Both are silent.
+   *
+   * A window rather than "every ping", because the ping arrives every few minutes (§9) and this is one
+   * `about.get` per Drive: at six hours a household of six Drives spends twenty-four Google calls a day on
+   * it. The floor of 15 minutes exists so an admin who has just changed a plan can see it without waiting,
+   * by pressing Run now on the task.
+   */
+  capacityRefreshMinutes: {
+    group: 'maintenance',
+    label: 'Re-check Drive capacity every',
+    help: "How often maintenance asks Google how large each pooled Drive is now, so a member upgrading their Google storage shows up in the pool without re-linking. It also records the reading, which is what the storage report's history is drawn from.",
+    unit: 'minutes',
+    default: 6 * 60,
+    min: 15,
+    max: 7 * 24 * 60,
   },
 
   /**

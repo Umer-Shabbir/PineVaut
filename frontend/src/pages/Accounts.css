@@ -12,3 +12,31 @@
   flex-direction: column;
   gap: var(--space-4);
 }
+
+/* The pool's headroom, above the Drives because it is a property of all of them together. */
+.pv-accounts__headroom > .pv-card__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+/* Left border rather than a filled surface: the card is still the same kind of thing, it just needs
+   noticing. Colour never carries it alone — the warning paragraph below says it in words. */
+.pv-accounts__headroom--short {
+  border-left: 3px solid var(--warning);
+}
+
+.pv-accounts__headroom-figures {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: var(--leading-body);
+  color: var(--text-secondary);
+}
+
+.pv-accounts__headroom-warning {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: var(--leading-body);
+  color: var(--text);
+  font-weight: var(--weight-medium);
+}

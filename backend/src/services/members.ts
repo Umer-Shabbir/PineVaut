@@ -2,11 +2,11 @@
 // Admin-only. Delegates identity operations (create login, set password, remove login) to
 // Better Auth's `admin` plugin (ARCHITECTURE.md §5) and keeps `users.role`/`quotaBytes` — the
 // app-domain fields ARCHITECTURE.md §4 says belong to our own table — in sync alongside it.
-import { desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, ne, sql } from 'drizzle-orm';
 import { auth } from '@/auth';
 import { db } from '@/db';
 import { activityLog, googleAccounts, nodes, session, spaces, user, users } from '@/db/schema';
-import { AppError, ConflictError, NotFoundError, fromBetterAuthError } from '@/lib/errors';
+import { AppError, BadRequestError, ConflictError, NotFoundError, fromBetterAuthError } from '@/lib/errors';
 import { generateTempPassword } from '@/lib/generatePassword';
 import { issueInvite } from '@/services/invites';
 import { scheduleChunkCleanup } from '@/services/nodes';
@@ -25,6 +25,14 @@ export async function listMembers() {
         where n.owner_user_id = ${users.id} and n.type = 'file' and n.state in ('ready', 'pending')
       ), 0)`,
       lastActiveAt: sql<string | null>`(select max(${session.updatedAt}) from ${session} where ${session.userId} = ${users.id})`,
+      // The four access facts an admin sets per member (DESIGN.md §4.12). Timestamps rather than booleans
+      // on the wire, so the roster can say *since when* — "suspended" and "suspended since March" are
+      // different amounts of information, and the second is the one that ends an argument.
+      suspendedAt: users.suspendedAt,
+      readOnlyAt: users.readOnlyAt,
+      maxUploadBytes: users.maxUploadBytes,
+      softQuotaBytes: users.softQuotaBytes,
+      mustChangePassword: users.mustChangePassword,
     })
     .from(users)
     .innerJoin(user, eq(user.id, users.id));
@@ -191,6 +199,307 @@ export async function removeMember(headers: Headers, userId: string): Promise<vo
   // `users.id` cascades from Better Auth's `user` row, and `activity_log` from `users` (schema.ts).
 
   await scheduleChunkCleanup(locations);
+}
+
+// ── Access, short of removal (DESIGN.md §4.12, ARCHITECTURE.md §5) ──────────
+
+/** The member as the access controls need them, with the display name a refusal has to quote. */
+async function requireMember(userId: string) {
+  const [row] = await db
+    .select({
+      id: users.id,
+      role: users.role,
+      displayName: user.name,
+      quotaBytes: users.quotaBytes,
+      suspendedAt: users.suspendedAt,
+      readOnlyAt: users.readOnlyAt,
+      maxUploadBytes: users.maxUploadBytes,
+      softQuotaBytes: users.softQuotaBytes,
+    })
+    .from(users)
+    .innerJoin(user, eq(user.id, users.id))
+    .where(eq(users.id, userId))
+    .limit(1);
+  if (!row) throw new NotFoundError('That member no longer exists.');
+  return row;
+}
+
+/**
+ * Suspends or reinstates a member: they cannot sign in, and **every file they have is kept**
+ * (`users.suspended_at`, ARCHITECTURE.md §5 "Suspending a member").
+ *
+ * **The proportionate middle of a product that only had removal.** Removing somebody destroys their whole
+ * tree and every copy of it on the pooled Drives, deliberately and irreversibly (§3 "Removing a member").
+ * There was nothing between that and doing nothing — so a lost laptop, a household argument, or a member
+ * who has simply stopped using the vault had one available answer and it was the permanent one.
+ *
+ * **Ours, not Better Auth's `ban-user`.** That endpoint is one of the fifteen §5 closed with a `404` after
+ * an audit, and it writes better-auth's own `user.banned` while every authorization decision in this app
+ * reads `users` — the same two-columns-that-must-agree split §5 records as a route to a worse endpoint.
+ * One gate, in `requireSession`, over one column in our own table.
+ *
+ * Two refusals, both about locking the household out of itself: an admin cannot suspend themselves, and the
+ * last admin who *can* sign in cannot be suspended. The second is the same rule `removeMember` carries and
+ * it has to be stated in terms of who can actually get in — an unsuspended count, not a role count — or
+ * suspending admins one at a time reaches the same dead end by a different route.
+ */
+export async function setMemberSuspended(
+  headers: Headers,
+  actingAdminId: string,
+  userId: string,
+  suspended: boolean,
+): Promise<{ suspendedAt: Date | null }> {
+  const target = await requireMember(userId);
+
+  if (suspended) {
+    if (userId === actingAdminId) {
+      throw new ConflictError("You can't suspend your own account — you would be locked out of the household.");
+    }
+    if (target.role === 'admin') {
+      const [{ signedInAdmins }] = await db
+        .select({ signedInAdmins: sql<string>`count(*)` })
+        .from(users)
+        .where(and(eq(users.role, 'admin'), ne(users.id, userId), sql`${users.suspendedAt} is null`));
+      if (Number(signedInAdmins) === 0) {
+        throw new ConflictError('At least one admin has to be able to sign in.');
+      }
+    }
+  }
+
+  const suspendedAt = suspended ? new Date() : null;
+  await db.update(users).set({ suspendedAt }).where(eq(users.id, userId));
+
+  // Suspending has to *end* the sessions they already have, not only refuse the next sign-in. The
+  // middleware gate refuses every route either way (src/auth/middleware.ts), so this is tidiness rather
+  // than the barrier — but leaving a live session row behind would make "cannot sign in" read as "cannot
+  // sign in again", which is not what an admin pressing this means. Best-effort against Better Auth's own
+  // API, exactly as `issueInvite` is, and for the same reason: the gate is up regardless.
+  if (suspended) {
+    try {
+      await auth.api.revokeUserSessions({ headers, body: { userId } });
+    } catch (err) {
+      console.error('Could not revoke sessions while suspending a member:', err instanceof Error ? err.message : err);
+    }
+  }
+
+  return { suspendedAt };
+}
+
+/**
+ * Puts one member into (or out of) read-only: they may browse and download, and may not add or destroy
+ * anything (`users.read_only_at`, DESIGN.md §4.12).
+ *
+ * **The line is bytes, and it is drawn deliberately.** Uploading, copying, deleting, purging and emptying
+ * the trash are refused; renaming, moving, starring and organising spaces are not. Those are the acts that
+ * change what the pool is holding, and the ones left alone cannot cost anybody a file. A half-defined
+ * read-only mode would be worse than none — a member who can still delete is not read-only — so the rule is
+ * stated here, enforced in one middleware (`denyWhenReadOnly`), and applied to the tus endpoint by hand for
+ * the reason §5 gives about that route.
+ */
+export async function setMemberReadOnly(userId: string, readOnly: boolean): Promise<{ readOnlyAt: Date | null }> {
+  await requireMember(userId);
+  const readOnlyAt = readOnly ? new Date() : null;
+  await db.update(users).set({ readOnlyAt }).where(eq(users.id, userId));
+  return { readOnlyAt };
+}
+
+/**
+ * Makes a member choose a new password next time, **without touching the one they have**
+ * (`users.must_change_password`, ARCHITECTURE.md §5).
+ *
+ * The column and the middleware gate already existed; what did not exist was a way for an admin to set it
+ * on its own. The only path to it was `reset-password`, which replaces the stored password with randomness
+ * nobody sees, ends every session they had and issues a link to hand over — the right answer when somebody
+ * has *lost* their way in, and a very heavy one for "this password has been around a while, pick a new one".
+ *
+ * This is the light version: their current password still works, so Screen 3 can ask for it and they can
+ * choose a replacement themselves, unaided. Nothing is revoked and nothing has to be handed over.
+ *
+ * Refused for a member who already has an outstanding invite, because there is nothing to change from: no
+ * password anybody knows exists, so Screen 3 could not be completed and the flag would strand them.
+ */
+export async function requirePasswordChange(userId: string): Promise<void> {
+  const [row] = await db
+    .select({ id: users.id, inviteTokenHash: users.inviteTokenHash, mustChangePassword: users.mustChangePassword })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+  if (!row) throw new NotFoundError('That member no longer exists.');
+  if (row.inviteTokenHash) {
+    throw new ConflictError(
+      "This member hasn't set a password yet — they still have an invite link outstanding, which already asks them to choose one.",
+    );
+  }
+  if (row.mustChangePassword) return;
+  await db.update(users).set({ mustChangePassword: true }).where(eq(users.id, userId));
+}
+
+export interface MemberLimits {
+  /** Largest single file, or null for no limit. */
+  maxUploadBytes: number | null;
+  /** Where warnings start, short of the allowance. Advisory only — nothing is ever refused for it. */
+  softQuotaBytes: number | null;
+}
+
+/**
+ * Sets the two per-member limits that are not the allowance (DESIGN.md §4.12).
+ *
+ * The quota was binary — allowed or refused — and the refusal arrives in the middle of the upload somebody
+ * was trying to finish. These are the two things an admin could not previously say: *no single file larger
+ * than this*, which is a different question from a total; and *tell them before they hit the wall*, which is
+ * advisory and never refuses anything.
+ *
+ * The soft threshold is refused above the allowance rather than clamped, on the settings registry's own
+ * argument (§11): a threshold that could never fire is not a threshold, and silently correcting the number
+ * would show the admin a value that isn't the one they set.
+ */
+export async function setMemberLimits(userId: string, limits: MemberLimits): Promise<MemberLimits> {
+  const target = await requireMember(userId);
+
+  if (limits.maxUploadBytes !== null && (!Number.isInteger(limits.maxUploadBytes) || limits.maxUploadBytes < 1)) {
+    throw new BadRequestError('A maximum upload size has to be at least one byte, or left unset for no limit.');
+  }
+  if (limits.softQuotaBytes !== null) {
+    if (!Number.isInteger(limits.softQuotaBytes) || limits.softQuotaBytes < 0) {
+      throw new BadRequestError('A warning threshold has to be a whole number of bytes, or left unset.');
+    }
+    if (limits.softQuotaBytes > target.quotaBytes) {
+      throw new ConflictError(
+        `A warning threshold above ${target.displayName}'s allowance could never fire. Set it below the allowance, or leave it unset.`,
+      );
+    }
+  }
+
+  await db
+    .update(users)
+    .set({ maxUploadBytes: limits.maxUploadBytes, softQuotaBytes: limits.softQuotaBytes })
+    .where(eq(users.id, userId));
+  return limits;
+}
+
+export interface TreeTransfer {
+  spaces: number;
+  files: number;
+  bytes: number;
+  /** How far past their allowance this leaves the recipient, or 0. Warned about, never refused (§4.4). */
+  overBytes: number;
+  /** Spaces that had to be renamed because the recipient already had that name. */
+  renamed: { from: string; to: string }[];
+  /** Transferred spaces that were carrying a sub-allowance, which is dropped — see below. */
+  allowancesCleared: number;
+}
+
+/**
+ * Hands one member's whole tree to another member (`POST /api/members/:id/transfer`, DESIGN.md §4.12).
+ *
+ * **This is a product decision, not an implementation detail, and it is worth saying what it changes.**
+ * ARCHITECTURE.md §3 justified destroying a departing member's files with "there is nobody to inherit a
+ * departed member's tree" — which was true, and true *because there was no mechanism*. This is the
+ * mechanism. It does not change what removal does: removing a member still destroys everything they own,
+ * and that is still the only path by which a member's files can be destroyed. What changes is that an admin
+ * now has something to do first.
+ *
+ * **Whole spaces move, not files into the recipient's spaces.** A space belongs to exactly one member
+ * (§4 `spaces`) and `nodes.space_id` is `NOT NULL`, so the tree has to arrive somewhere — and re-parenting
+ * a hundred files into a space the recipient already organises would mix two people's filing into one
+ * folder listing with no way back. Moving the container keeps the departing member's structure intact and
+ * recognisable, which is the point of inheriting it at all.
+ *
+ * **Sub-allowances are dropped.** `src/services/spaces.ts` holds the invariant that a member's *capped*
+ * spaces never sum past their quota; carrying a cap across could break it on arrival, and a cap set by
+ * somebody who has left is not a decision the recipient made. They come in uncapped, which is the state
+ * every starter space is in, and the report says how many were cleared.
+ *
+ * **Over-allowance is warned about, never refused**, which is DESIGN.md §4.4's posture applied where it
+ * matters most: refusing the transfer would leave the files with a member who is being removed, and the
+ * alternative to a slightly over-allowance recipient is deleting the household's photographs. The recipient
+ * simply meets a real limit sooner, exactly as §4.5 describes for a quota lowered under existing use.
+ */
+export async function transferMemberTree(fromUserId: string, toUserId: string): Promise<TreeTransfer> {
+  if (fromUserId === toUserId) throw new BadRequestError('Choose a different member to transfer to.');
+
+  const source = await requireMember(fromUserId);
+  const recipient = await requireMember(toUserId);
+
+  // A recipient who cannot sign in cannot reach what they have just been given, and the files would be
+  // stranded behind a suspension somebody has to remember to lift (AGENTS.md §12 "fail safe").
+  if (recipient.suspendedAt) {
+    throw new ConflictError(
+      `${recipient.displayName} is suspended and couldn't reach these files. Reinstate them first, or choose somebody else.`,
+    );
+  }
+
+  const sourceSpaces = await db
+    .select()
+    .from(spaces)
+    .where(eq(spaces.ownerUserId, fromUserId))
+    .orderBy(spaces.createdAt);
+
+  const recipientSpaces = await db
+    .select({ name: spaces.name })
+    .from(spaces)
+    .where(eq(spaces.ownerUserId, toUserId));
+
+  // Case-insensitively, as space naming has always been (`src/services/spaces.ts`) — a unique index would
+  // not do this, which is why that check is in the service and why this one has to match it.
+  const taken = new Set(recipientSpaces.map((s) => s.name.toLowerCase()));
+  const renamed: { from: string; to: string }[] = [];
+  const plan: { id: string; name: string; clearedAllowance: boolean }[] = [];
+
+  for (const space of sourceSpaces) {
+    let name = space.name;
+    if (taken.has(name.toLowerCase())) {
+      // Named after where it came from, which is the thing the recipient needs to know about a space that
+      // has just appeared in their sidebar. Numbered only if that collides too.
+      name = `${space.name} (from ${source.displayName})`;
+      let suffix = 2;
+      while (taken.has(name.toLowerCase())) {
+        name = `${space.name} (from ${source.displayName}) ${suffix}`;
+        suffix += 1;
+      }
+      renamed.push({ from: space.name, to: name });
+    }
+    taken.add(name.toLowerCase());
+    plan.push({ id: space.id, name, clearedAllowance: space.allowanceBytes !== null });
+  }
+
+  const [counts] = await db
+    .select({
+      files: sql<string>`count(*) filter (where ${nodes.type} = 'file')`,
+      bytes: sql<string>`coalesce(sum(${nodes.sizeBytes}) filter (where ${nodes.type} = 'file'), 0)`,
+    })
+    .from(nodes)
+    .where(eq(nodes.ownerUserId, fromUserId));
+
+  // One transaction, because a tree half-transferred is a tree whose nodes and spaces disagree about who
+  // owns them — and `nodes.owner_user_id` and `spaces.owner_user_id` are both `RESTRICT` against `users`,
+  // so the half-state would also block the removal this exists to unblock.
+  await db.transaction(async (tx) => {
+    for (const space of plan) {
+      await tx
+        .update(spaces)
+        .set({ ownerUserId: toUserId, name: space.name, allowanceBytes: null, updatedAt: new Date() })
+        .where(eq(spaces.id, space.id));
+    }
+    await tx.update(nodes).set({ ownerUserId: toUserId }).where(eq(nodes.ownerUserId, fromUserId));
+  });
+
+  const bytes = Number(counts?.bytes ?? 0);
+  const [recipientUsage] = await db
+    .select({ used: sql<string>`coalesce(sum(${nodes.sizeBytes}), 0)` })
+    .from(nodes)
+    .where(
+      and(eq(nodes.ownerUserId, toUserId), eq(nodes.type, 'file'), sql`${nodes.state} in ('ready', 'pending')`),
+    );
+
+  return {
+    spaces: plan.length,
+    files: Number(counts?.files ?? 0),
+    bytes,
+    overBytes: Math.max(Number(recipientUsage?.used ?? 0) - recipient.quotaBytes, 0),
+    renamed,
+    allowancesCleared: plan.filter((s) => s.clearedAllowance).length,
+  };
 }
 
 export function getMemberActivity(userId: string) {

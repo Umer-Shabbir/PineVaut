@@ -10,7 +10,9 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { requireAdmin, requireSession } from '@/auth/middleware';
 import { setDriveRetryAttempts } from '@/drive/client';
+import { recordAdminAction } from '@/services/audit';
 import {
+  SETTING_DEFINITIONS,
   SETTING_KEYS,
   getSetting,
   isSettingKey,
@@ -75,6 +77,23 @@ settingsRouter.patch('/', async (req, res, next) => {
     const changes = updateSchema.parse(req.body) as Partial<Record<SettingKey, number>>;
     const updated = await updateSettings(changes, req.authUser!.id);
     await applyRuntimeSettings();
+    // One row per setting actually changed, rather than one row for the request. A form save that moved the
+    // replica count and the trash retention is two policy decisions, and an admin reading the log later is
+    // looking for one of them (src/services/audit.ts).
+    //
+    // `settings.updated_by` already records who last touched each key, but only the *latest* who — it is a
+    // column on the current value, not a history. This is the history.
+    //
+    // The setting's label rather than its key, because the label is what the admin was looking at when they
+    // moved it. No setting is ever a secret (ARCHITECTURE.md §11), so the value can be stated plainly.
+    for (const view of updated) {
+      if (!(view.key in changes)) continue;
+      await recordAdminAction(req.authUser!, {
+        action: 'setting.changed',
+        subject: view.definition.label,
+        detail: `Set to ${view.value}${view.definition.unit === 'count' ? '' : ` ${view.definition.unit}`}.`,
+      });
+    }
     res.json({ settings: updated.map(toDto) });
   } catch (err) {
     next(err);
@@ -89,6 +108,16 @@ settingsRouter.delete('/:key', async (req, res, next) => {
     const { key } = keyParamSchema.parse(req.params);
     const updated = await resetSetting(key);
     await applyRuntimeSettings();
+    // Its own action rather than a `setting.changed` that happens to hold the default value, because they are
+    // not the same decision: a reset means "follow the default from now on", so the key keeps tracking a
+    // default that a later version of PineVault may move (ARCHITECTURE.md §11 — a key with no row *is* its
+    // default). A log saying only "set to 3" would lose that.
+    const definition = SETTING_DEFINITIONS[key];
+    await recordAdminAction(req.authUser!, {
+      action: 'setting.reset',
+      subject: definition.label,
+      detail: `Back to the default of ${definition.default}${definition.unit === 'count' ? '' : ` ${definition.unit}`}.`,
+    });
     res.json({ settings: updated.map(toDto) });
   } catch (err) {
     next(err);

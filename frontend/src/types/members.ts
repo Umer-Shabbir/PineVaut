@@ -14,6 +14,61 @@ export interface HouseholdMember {
   usedBytes: number;
   /** ISO timestamp of last activity, or null if this member has never logged in yet. */
   lastActiveAt: string | null;
+  /**
+   * When an admin suspended them, or null. They cannot sign in; every file they have is kept.
+   *
+   * **This is PineVault's own concept, not Better Auth's ban.** That plugin's whole HTTP surface is closed
+   * with a 404 on purpose (Architecture.md §5), and suspension is enforced in our own session middleware
+   * instead — so this field reflects a real gate rather than describing one.
+   *
+   * Distinct from removal, which is irreversible and destroys everything they own. This is the reversible
+   * answer to somebody who should not be signing in *for now*.
+   */
+  suspendedAt: string | null;
+  /**
+   * When an admin made them read-only, or null. They can browse, search, preview and download; uploading,
+   * copying and deleting are refused.
+   *
+   * The line is drawn at *bytes* — renaming, moving, starring and organising spaces all still work, because
+   * none of them changes what the pool is storing (Design.md §4.12).
+   */
+  readOnlyAt: string | null;
+  /** Largest single file they may upload, or null for no limit. Distinct from the allowance, which is a total. */
+  maxUploadBytes: number | null;
+  /**
+   * Where warnings start, short of the allowance, or null for none.
+   *
+   * Advisory only: nothing is ever refused for passing it. The allowance used to be binary — allowed, then
+   * refused mid-upload — and this is the "tell them before they hit the wall" half.
+   */
+  softQuotaBytes: number | null;
+  /** They will be asked to choose a new password next time they sign in. */
+  mustChangePassword: boolean;
+}
+
+/** The two limits that are not the allowance. `null` is a real value in both and means "no limit"/"unset". */
+export interface MemberLimits {
+  maxUploadBytes: number | null;
+  softQuotaBytes: number | null;
+}
+
+/**
+ * What handing one member's whole tree to another reports (`POST /api/members/:id/transfer`).
+ *
+ * The report *is* the point, which is why this endpoint answers with a body rather than a bare success: an
+ * admin doing this is usually about to remove somebody, and "it worked" is not enough to act on. Counts and
+ * bytes only — never a file or folder name, per Screens.md Screen 14.
+ */
+export interface TreeTransfer {
+  spaces: number;
+  files: number;
+  bytes: number;
+  /** How far past their allowance this leaves the recipient, or 0. Warned about, never refused (§4.4). */
+  overBytes: number;
+  /** Spaces renamed because the recipient already had one by that name. Their own names, which they chose. */
+  renamed: { from: string; to: string }[];
+  /** Transferred spaces that were carrying a sub-allowance, which is dropped on arrival. */
+  allowancesCleared: number;
 }
 
 /**

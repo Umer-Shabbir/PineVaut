@@ -54,7 +54,14 @@ export type LinkFailure =
   | 'expired'
   | 'error';
 
-export type LinkOutcome = { outcome: 'success'; accountId: string } | { outcome: LinkFailure };
+/**
+ * `renewed` distinguishes the two successful shapes of the same consent leg, and it is here rather than
+ * inferred by the caller because only the service knows: the return leg branches on the signed state's
+ * `renewAccountId`, and an admin cannot tell an add from a renewal afterwards without guessing from
+ * timestamps. The admin audit log needs the difference (`src/services/audit.ts`) — "linked a Drive" and
+ * "renewed a Drive's permission" are not the same entry.
+ */
+export type LinkOutcome = { outcome: 'success'; accountId: string; renewed: boolean } | { outcome: LinkFailure };
 
 export interface StartedLink {
   authUrl: string;
@@ -183,11 +190,18 @@ async function completeAccountRenewal(accountId: string, tokens: GrantedTokens):
       tokenExpiresAt: tokens.accessTokenExpiresAt,
       totalBytes: snapshot.totalBytes,
       usedBytes: snapshot.usedBytes,
+      // A renewal starts a *new* grant, and that is the fact the consent-screen heuristic is built on
+      // (`grant_started_at`, migration `0011`): a Drive renewed on Monday whose access dies on the following
+      // Monday is the signature of a consent screen still in Testing, and measuring from `linked_at` would
+      // hide it behind however long the Drive had been in the pool. The lapse marker is cleared for the same
+      // reason — the previous grant's lifetime has already been recorded.
+      grantStartedAt: new Date(),
+      grantLapsedAt: null,
       ...(account.status === 'leaving' ? {} : { status: 'active' as const }),
     })
     .where(eq(googleAccounts.id, account.id));
 
-  return { outcome: 'success', accountId: account.id };
+  return { outcome: 'success', accountId: account.id, renewed: true };
 }
 
 export async function completeAccountLink(adminUserId: string, params: CallbackParams): Promise<LinkOutcome> {
@@ -253,7 +267,7 @@ export async function completeAccountLink(adminUserId: string, params: CallbackP
         status: 'active',
       })
       .returning({ id: googleAccounts.id });
-    return { outcome: 'success', accountId: linked.id };
+    return { outcome: 'success', accountId: linked.id, renewed: false };
   } catch (err) {
     // Either the same Drive raced its way in between the check above and here (unique index on
     // google_email), or the owner was removed mid-flow (FK). Both mean the grant is unused.
@@ -317,6 +331,7 @@ export async function checkAccountGrants(): Promise<TokenCheckReport> {
     .select({
       id: googleAccounts.id,
       status: googleAccounts.status,
+      grantLapsedAt: googleAccounts.grantLapsedAt,
       refreshTokenEncrypted: googleAccounts.refreshTokenEncrypted,
     })
     .from(googleAccounts)
@@ -370,7 +385,32 @@ export async function checkAccountGrants(): Promise<TokenCheckReport> {
     const shouldBe = health === 'ok' ? 'active' : 'revoked';
     if (account.status === shouldBe) continue;
 
-    await db.update(googleAccounts).set({ status: shouldBe }).where(eq(googleAccounts.id, account.id));
+    /**
+     * **When a grant died is recorded, not just that it did** (`google_accounts.grant_lapsed_at`,
+     * migration `0011`).
+     *
+     * This is the half of the consent-screen heuristic that only this job can supply. An OAuth consent
+     * screen left in *Testing* publishing status expires every refresh token seven days after it is granted
+     * (ARCHITECTURE.md §5), and §9 says outright that "nothing in the app can detect or compensate for it".
+     * The app still cannot read Google's publishing status — but paired with `grant_started_at` this is the
+     * one observable signature: grants dying roughly a week after they were obtained, on Drive after Drive.
+     *
+     * Only the **first** observation is kept — the `is null` guard — because the heuristic measures how long
+     * a grant lasted, and overwriting this on every subsequent pass would turn a seven-day lifetime into
+     * however long the admin took to press Renew.
+     *
+     * A grant coming back clears it, because a renewal starts a new grant and the old one's lifetime has
+     * already been recorded or was never suspicious. Written here rather than only in
+     * `completeAccountRenewal` so a Drive that starts working again on its own is treated the same way.
+     */
+    await db
+      .update(googleAccounts)
+      .set(
+        shouldBe === 'revoked'
+          ? { status: shouldBe, grantLapsedAt: account.grantLapsedAt ?? new Date() }
+          : { status: shouldBe, grantLapsedAt: null },
+      )
+      .where(eq(googleAccounts.id, account.id));
     if (shouldBe === 'revoked') report.lapsed += 1;
     else report.restored += 1;
   }

@@ -7,7 +7,7 @@
 // because owning the node is the check that matters and the space comes back on the DTO.
 import { Router } from 'express';
 import { z } from 'zod';
-import { requireSession } from '@/auth/middleware';
+import { denyWhenReadOnly, requireSession } from '@/auth/middleware';
 import { BadRequestError } from '@/lib/errors';
 import * as nodesService from '@/services/nodes';
 import * as searchService from '@/services/nodeSearch';
@@ -16,6 +16,16 @@ import type { NodeRow } from '@/services/nodes';
 
 export const nodesRouter = Router();
 nodesRouter.use(requireSession);
+
+// Four routes on this router change what the pool is holding, and those four are the ones a read-only
+// member is refused (`denyWhenReadOnly`, DESIGN.md §4.12): POST /:id/copy, POST /trash/empty,
+// DELETE /:id (trash, and purge under ?permanent=true) and POST /bulk-delete.
+//
+// Named as a list rather than applied to the whole router, because the omissions are the decision:
+// renaming, moving, creating a folder, starring, restoring from the trash and restoring a version all
+// stay available. None of them can cost anybody a file, and a read-only mode that blocked organising a
+// folder would be a different, worse feature. The fifth byte-changing route is the upload, which is not
+// on this router and applies the same refusal by hand (src/routes/upload.ts).
 
 function toDto(node: NodeRow, versionCount = 0) {
   return {
@@ -157,7 +167,7 @@ nodesRouter.get('/trash', async (req, res, next) => {
 });
 
 /** Purges everything in the member's own trash. The only bulk irreversible act they have. */
-nodesRouter.post('/trash/empty', async (req, res, next) => {
+nodesRouter.post('/trash/empty', denyWhenReadOnly, async (req, res, next) => {
   try {
     res.json({ purged: await nodesService.emptyTrash(req.authUser!.id) });
   } catch (err) {
@@ -249,7 +259,7 @@ const copySchema = z.object({
   targetParentId: z.uuid().nullable().optional(),
 });
 
-nodesRouter.post('/:id/copy', async (req, res, next) => {
+nodesRouter.post('/:id/copy', denyWhenReadOnly, async (req, res, next) => {
   try {
     const { id } = idParamSchema.parse(req.params);
     const body = copySchema.parse(req.body);
@@ -360,7 +370,7 @@ nodesRouter.patch('/:id', async (req, res, next) => {
  */
 const deleteQuerySchema = z.object({ permanent: z.enum(['true', 'false']).optional() });
 
-nodesRouter.delete('/:id', async (req, res, next) => {
+nodesRouter.delete('/:id', denyWhenReadOnly, async (req, res, next) => {
   try {
     const { id } = idParamSchema.parse(req.params);
     const { permanent } = deleteQuerySchema.parse(req.query);
@@ -410,7 +420,7 @@ const bulkDeleteSchema = z.object({ ids: z.array(z.uuid()).min(1) });
 // Keeps its name: from the member's side this is still "delete these", and it goes where a single
 // delete goes — the trash. There is deliberately no bulk *permanent* delete; emptying the trash is the
 // one bulk irreversible act, and it is reached from the screen that shows what is about to go.
-nodesRouter.post('/bulk-delete', async (req, res, next) => {
+nodesRouter.post('/bulk-delete', denyWhenReadOnly, async (req, res, next) => {
   try {
     const body = bulkDeleteSchema.parse(req.body);
     await nodesService.bulkTrash(req.authUser!.id, body.ids);

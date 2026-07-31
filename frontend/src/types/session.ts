@@ -14,6 +14,32 @@ export interface CurrentUser {
    */
   mustChangePassword: boolean;
   /**
+   * An admin has suspended this account. **This route is the only one a suspended session can reach**, so
+   * this field is how the app learns why everything else answers 403 — the same footing as
+   * `mustChangePassword` above.
+   */
+  suspended: boolean;
+  /**
+   * An admin has made this member read-only. They can browse, search, preview and download; uploading,
+   * copying and deleting are refused.
+   *
+   * Used to decide what to *offer* — a read-only member should not be shown an upload button that will be
+   * refused. The server enforces it regardless of what the client believes.
+   */
+  readOnly: boolean;
+  /**
+   * The largest single file this member may upload, or null for no limit. Checked in the tray so an
+   * oversized file is turned away before a transfer rather than after one. Enforced on the server too.
+   */
+  maxUploadBytes: number | null;
+  /**
+   * Where their own storage warnings start, short of the allowance, or null for none.
+   *
+   * Advisory by construction: nothing is ever refused for passing it, so telling the member is the entire
+   * point of the field.
+   */
+  softQuotaBytes: number | null;
+  /**
    * The largest file the app will open in a preview rather than download (DESIGN.md §4.8). A household
    * setting the server sends down, rather than a constant here, so it can't go stale behind an admin who
    * changes it. The server enforces the same limit regardless.

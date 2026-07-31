@@ -3,8 +3,8 @@
 // happens on the queue (src/jobs/uploadProcessor.ts) — golden rule §2 #7 keeps both out of here.
 import { and, eq, isNull, lt, sql } from 'drizzle-orm';
 import { db } from '@/db';
-import { activityLog, jobs, nodes } from '@/db/schema';
-import { ConflictError, NameTakenError, QuotaExceededError } from '@/lib/errors';
+import { activityLog, jobs, nodes, users } from '@/db/schema';
+import { ConflictError, NameTakenError, QuotaExceededError, UploadTooLargeError } from '@/lib/errors';
 import { applyUploadExpiry, uploadStore } from '@/lib/uploadStore';
 import { QUEUE_UPLOAD, enqueue } from '@/jobs/queue';
 import {
@@ -80,6 +80,27 @@ export async function reserveUpload(
   onConflict: UploadConflictPolicy = 'reject',
 ): Promise<UploadReservation> {
   await assertParentOwned(ownerUserId, spaceId, parentId);
+
+  /**
+   * **The per-file ceiling, checked before anything else** (`users.max_upload_bytes`, DESIGN.md §4.12).
+   *
+   * First because it is the cheapest refusal and the one least worth doing work for: a file over the limit
+   * is over it whatever the folder contains, whatever the allowance has left, and whatever is already
+   * sitting there under that name — so resolving a name clash or trashing a previous version before finding
+   * out would be doing destructive work for an upload that was never going to be accepted.
+   *
+   * Read from the row rather than taken from the caller, even though the tus hook already has it on
+   * `req.authUser`: a limit enforced by whoever remembers to pass it is a limit with one code path away
+   * from being bypassed, and this is the only place an upload is admitted.
+   */
+  const [owner] = await db
+    .select({ maxUploadBytes: users.maxUploadBytes })
+    .from(users)
+    .where(eq(users.id, ownerUserId))
+    .limit(1);
+  if (owner?.maxUploadBytes !== null && owner?.maxUploadBytes !== undefined && sizeBytes > owner.maxUploadBytes) {
+    throw new UploadTooLargeError(sizeBytes, owner.maxUploadBytes);
+  }
 
   let existing = await findLiveSibling(ownerUserId, spaceId, parentId, name);
 

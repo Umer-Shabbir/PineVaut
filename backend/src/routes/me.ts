@@ -50,6 +50,28 @@ meRouter.get('/', async (req, res, next) => {
         usedBytes,
         mustChangePassword: req.authUser!.mustChangePassword,
         /**
+         * **The three facts about their own access a member is told** (DESIGN.md §4.12).
+         *
+         * `suspended` has to be here or it is nowhere: this route is the only one a suspended session can
+         * reach (src/auth/middleware.ts), so it is the only place the app can learn why everything else is
+         * answering `403` — the same argument `mustChangePassword` above rests on.
+         *
+         * `readOnly` and `maxUploadBytes` are told for the reason `previewMaxBytes` below is: the browser
+         * has to decide what to *offer*. A member in read-only should not be shown an upload button that
+         * will be refused, and a file over the per-member cap should be turned away in the tray rather than
+         * after a transfer. The server enforces both regardless of what the client believes — these shape
+         * what is offered, never what is permitted.
+         */
+        suspended: req.authUser!.suspended,
+        readOnly: req.authUser!.readOnly,
+        maxUploadBytes: req.authUser!.maxUploadBytes,
+        /**
+         * Where their own warnings start, short of the allowance. Advisory by construction — nothing is
+         * ever refused for it (`users.soft_quota_bytes`), so telling the member is the whole point of it
+         * existing: an admin setting it is asking for them to be warned, and only the browser can warn.
+         */
+        softQuotaBytes: req.authUser!.softQuotaBytes,
+        /**
          * **The one household setting a member is told**, and the reason is that the alternative is
          * worse: the browser has to decide whether clicking a file name opens a preview or starts a
          * download (DESIGN.md §4.8), and a constant compiled into the bundle would go stale the moment

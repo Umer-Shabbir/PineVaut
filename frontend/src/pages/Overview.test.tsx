@@ -22,9 +22,13 @@ import type { CurrentUser } from '@/types/session';
 const listMembers = vi.fn<() => Promise<HouseholdMember[]>>();
 const listAccounts = vi.fn<() => Promise<PoolAccount[]>>();
 const getPoolHealth = vi.fn();
+// Rejects by default, which is the case worth having as the baseline: the page has to keep working from its
+// own arithmetic when the pool summary is unavailable, and every assertion below is about a figure it can
+// compute for itself. The tests that care about the guardrail threshold resolve it explicitly.
+const getPoolReport = vi.fn(() => Promise.reject(new Error('not available in this test')));
 
 vi.mock('@/api/members', () => ({ listMembers }));
-vi.mock('@/api/accounts', () => ({ listAccounts, getPoolHealth }));
+vi.mock('@/api/accounts', () => ({ listAccounts, getPoolHealth, getPoolReport }));
 vi.mock('@/api/auth', () => ({ signOut: vi.fn(async () => {}) }));
 // Stands in for the RequireAdmin outlet the page really renders under (App.tsx), which is the only
 // thing between it and a session — the routing itself is App.test.tsx's job.
@@ -44,6 +48,10 @@ const ADMIN: CurrentUser = {
   quotaBytes: 20 * GIB,
   usedBytes: 4 * GIB,
   mustChangePassword: false,
+  suspended: false,
+  readOnly: false,
+  maxUploadBytes: null,
+  softQuotaBytes: null,
   previewMaxBytes: 25 * 1024 * 1024,
 };
 
@@ -56,6 +64,11 @@ function member(overrides: Partial<HouseholdMember> = {}): HouseholdMember {
     quotaBytes: 10 * GIB,
     usedBytes: 1 * GIB,
     lastActiveAt: null,
+    suspendedAt: null,
+    readOnlyAt: null,
+    maxUploadBytes: null,
+    softQuotaBytes: null,
+    mustChangePassword: false,
     ...overrides,
   };
 }
@@ -69,6 +82,8 @@ function account(overrides: Partial<PoolAccount> = {}): PoolAccount {
     totalBytes: 50 * GIB,
     usedBytes: 10 * GIB,
     status: 'active',
+    pausedAt: null,
+    reserveBytes: null,
     linkedAt: '2026-07-01T10:00:00.000Z',
     filesWithCopyHere: 4,
     storedBytes: 8 * GIB,

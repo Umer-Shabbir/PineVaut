@@ -3,12 +3,15 @@ import { useNavigate } from 'react-router';
 import { AppShell } from '@/components/AppShell';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
+import { DriveHeadroomDialog } from '@/components/DriveHeadroomDialog';
 import { EmptyState } from '@/components/EmptyState';
 import { PageHeader } from '@/components/PageHeader';
 import { PoolAccountCard } from '@/components/PoolAccountCard';
 import { RemoveAccountDialog } from '@/components/RemoveAccountDialog';
 import { RenewPermissionDialog } from '@/components/RenewPermissionDialog';
+import { SectionLabel } from '@/components/SectionLabel';
 import { ToastStack } from '@/components/Toast';
+import { formatBytes } from '@/lib/format';
 import { useToasts } from '@/lib/useToasts';
 import { useAuthOutletContext } from '@/lib/authContext';
 import { errorMessage } from '@/lib/errorMessage';
@@ -16,6 +19,7 @@ import { useGoogleConsentPopup } from '@/lib/useGoogleConsentPopup';
 import type { ConsentOutcome } from '@/lib/useGoogleConsentPopup';
 import * as accountsApi from '@/api/accounts';
 import type { PoolAccount } from '@/types/accounts';
+import type { PoolReport } from '@/types/pool';
 import './Accounts.css';
 
 function NoAccountsIcon() {
@@ -69,11 +73,25 @@ export default function Accounts() {
   const navigate = useNavigate();
   const { user } = useAuthOutletContext();
   const [accounts, setAccounts] = useState<PoolAccount[]>([]);
+  /**
+   * The pool's headroom, read here for two things the account list cannot say on its own: what the household
+   * reserve actually is (so a Drive following it can name the number), and whether the pool has enough
+   * writable Drives left to accept an upload at all.
+   *
+   * Null when it could not be read, and the page carries on without it — the Drives are the point of this
+   * screen and a failed summary must not take them down with it.
+   */
+  const [poolReport, setPoolReport] = useState<PoolReport | null>(null);
   const [loadState, setLoadState] = useState<'loading' | 'loaded' | 'error'>('loading');
   const [reloadToken, setReloadToken] = useState(0);
   const [removeTarget, setRemoveTarget] = useState<PoolAccount | null>(null);
   const [renewTarget, setRenewTarget] = useState<PoolAccount | null>(null);
   const [renewingId, setRenewingId] = useState<string | null>(null);
+  const [pausingId, setPausingId] = useState<string | null>(null);
+  const [headroomTarget, setHeadroomTarget] = useState<PoolAccount | null>(null);
+  const [headroomSubmitting, setHeadroomSubmitting] = useState(false);
+  const [headroomError, setHeadroomError] = useState<string | null>(null);
+  const [rebalancing, setRebalancing] = useState(false);
   const [dialogSubmitting, setDialogSubmitting] = useState(false);
   const [dialogError, setDialogError] = useState<string | null>(null);
   const { toasts, showToast, dismissToast } = useToasts();
@@ -87,9 +105,19 @@ export default function Accounts() {
     let cancelled = false;
     async function load() {
       try {
-        const rows = await accountsApi.listAccounts();
+        // `allSettled`, not `all`: the account list failing is a broken page, the summary failing is a
+        // missing sentence. Folding them together would let the second take the first down.
+        const [rows, report] = await Promise.allSettled([
+          accountsApi.listAccounts(),
+          accountsApi.getPoolReport(),
+        ]);
         if (cancelled) return;
-        setAccounts(rows);
+        if (rows.status === 'rejected') {
+          setLoadState('error');
+          return;
+        }
+        setAccounts(rows.value);
+        setPoolReport(report.status === 'fulfilled' ? report.value : null);
         setLoadState('loaded');
       } catch {
         if (!cancelled) setLoadState('error');
@@ -188,6 +216,89 @@ export default function Accounts() {
     setDialogError(null);
   }
 
+  /**
+   * Pausing and resuming. No confirmation on either: both are instant, reversible and move no bytes — the
+   * confirmation idiom in this app is reserved for the things that aren't (Screens.md Screen 12).
+   *
+   * Pausing can be refused when it would leave the pool with fewer writable Drives than a chunk needs
+   * copies. The refusal arrives as a toast carrying the server's own sentence rather than being predicted
+   * here, because the answer depends on every other Drive's state and on the replica count, which this page
+   * does not read.
+   */
+  async function handlePause(account: PoolAccount) {
+    setPausingId(account.id);
+    try {
+      await accountsApi.pauseAccount(account.id);
+      showToast(`Paused ${account.googleEmail}. No new copies will be written there.`);
+      reload();
+    } catch (err) {
+      showToast(errorMessage(err), 'danger');
+    } finally {
+      setPausingId(null);
+    }
+  }
+
+  async function handleResume(account: PoolAccount) {
+    setPausingId(account.id);
+    try {
+      await accountsApi.resumeAccount(account.id);
+      showToast(`Resumed ${account.googleEmail}. It can take new copies again.`);
+      reload();
+    } catch (err) {
+      showToast(errorMessage(err), 'danger');
+    } finally {
+      setPausingId(null);
+    }
+  }
+
+  function openHeadroom(account: PoolAccount) {
+    setHeadroomError(null);
+    setHeadroomTarget(account);
+  }
+
+  async function handleSaveHeadroom(reserveBytes: number | null) {
+    if (!headroomTarget) return;
+    setHeadroomSubmitting(true);
+    setHeadroomError(null);
+    try {
+      await accountsApi.setAccountReserve(headroomTarget.id, reserveBytes);
+      showToast(
+        reserveBytes === null
+          ? `${headroomTarget.googleEmail} now follows the household headroom setting.`
+          : `PineVault will leave ${formatBytes(reserveBytes)} free on ${headroomTarget.googleEmail}.`,
+      );
+      setHeadroomTarget(null);
+      reload();
+    } catch (err) {
+      setHeadroomError(errorMessage(err));
+    } finally {
+      setHeadroomSubmitting(false);
+    }
+  }
+
+  /**
+   * Evens out how full the Drives are. Refused when the pool has fewer than two writable Drives or is
+   * already inside its tolerance, and both refusals are worth showing rather than hiding the button: an
+   * admin who came here to rebalance is better served by being told there is nothing to move than by
+   * finding no control at all.
+   *
+   * Nothing has moved when this resolves. The toast says so, and the Activity screen is where it is watched.
+   */
+  async function handleRebalance() {
+    setRebalancing(true);
+    try {
+      const started = await accountsApi.rebalancePool();
+      showToast(
+        `Evening out the Drives — they were ${started.spreadPercent}% apart against a ${started.tolerancePercent}% tolerance. It runs in the background; watch it on Activity.`,
+      );
+      reload();
+    } catch (err) {
+      showToast(errorMessage(err), 'danger');
+    } finally {
+      setRebalancing(false);
+    }
+  }
+
   return (
     <AppShell
       role="admin"
@@ -203,8 +314,54 @@ export default function Accounts() {
         <PageHeader
           title="Accounts"
           description="A pooled account is a Google Drive that has joined the shared vault — its free space becomes part of everyone's storage."
-          actions={<Button onClick={goToAddAccount}>Add account to pool</Button>}
+          actions={
+            <>
+              {/* Only once there are two Drives to balance between — below that the server refuses, and
+                  offering a button whose only outcome is a refusal is worse than not offering it. */}
+              {accounts.length >= 2 && (
+                <Button variant="secondary" loading={rebalancing} onClick={handleRebalance}>
+                  Even out the Drives
+                </Button>
+              )}
+              <Button onClick={goToAddAccount}>Add account to pool</Button>
+            </>
+          }
         />
+
+        {/* The pool's headroom, in the two figures that decide whether the next upload succeeds. Placed above
+            the Drives because it is a property of all of them together, and shown as a caution only when the
+            pool genuinely cannot place a chunk — the same condition the server refuses on, so this cannot
+            promise something the allocator then denies. */}
+        {loadState === 'loaded' && poolReport && accounts.length > 0 && (
+          <Card
+            className={
+              poolReport.headroom.accountsWithRoom < poolReport.headroom.replicaCount
+                ? 'pv-accounts__headroom pv-accounts__headroom--short'
+                : 'pv-accounts__headroom'
+            }
+          >
+            <SectionLabel>Headroom</SectionLabel>
+            <p className="pv-accounts__headroom-figures">
+              {poolReport.headroom.accountsWithRoom} of {accounts.length} Drive
+              {accounts.length === 1 ? '' : 's'} can take a new copy, and every file needs{' '}
+              {poolReport.headroom.replicaCount}.{' '}
+              {formatBytes(poolReport.headroom.reservedBytes)} is held back as free space across the pool
+              {poolReport.headroom.overriddenAccounts > 0
+                ? `, ${poolReport.headroom.overriddenAccounts} of them on their own setting rather than the household's ${formatBytes(poolReport.headroom.householdReserveBytes)}.`
+                : `, following the household setting of ${formatBytes(poolReport.headroom.householdReserveBytes)} each.`}
+            </p>
+            {poolReport.headroom.accountsWithRoom < poolReport.headroom.replicaCount && (
+              <p className="pv-accounts__headroom-warning">
+                Uploads are being refused: a file needs {poolReport.headroom.replicaCount} Drives with room and
+                the pool has {poolReport.headroom.accountsWithRoom}. Add a Drive, lower the headroom, or resume
+                a paused one
+                {poolReport.headroom.pausedAccounts > 0
+                  ? ` — ${poolReport.headroom.pausedAccounts} ${poolReport.headroom.pausedAccounts === 1 ? 'is' : 'are'} paused.`
+                  : '.'}
+              </p>
+            )}
+          </Card>
+        )}
 
         {loadState === 'error' && (
           <Card>
@@ -236,8 +393,13 @@ export default function Accounts() {
                 key={account.id}
                 account={account}
                 renewing={renewingId === account.id}
+                pausing={pausingId === account.id}
                 onRenew={openRenew}
                 onRemove={openRemove}
+                onPause={handlePause}
+                onResume={handleResume}
+                onEditHeadroom={openHeadroom}
+                householdReserveBytes={poolReport?.headroom.householdReserveBytes}
               />
             ))}
           </div>
@@ -250,6 +412,22 @@ export default function Accounts() {
         waiting={renewingId !== null}
         onConfirm={handleConfirmRenew}
         onCancel={handleCancelRenew}
+      />
+
+      {/* Falls back to the registry's own default when the summary couldn't be read, so the dialog still
+          opens and still describes the choice — it just can't name the number it is following. */}
+      <DriveHeadroomDialog
+        open={!!headroomTarget}
+        account={headroomTarget}
+        householdReserveBytes={poolReport?.headroom.householdReserveBytes ?? 0}
+        submitting={headroomSubmitting}
+        serverError={headroomError}
+        onSubmit={handleSaveHeadroom}
+        onCancel={() => {
+          if (headroomSubmitting) return;
+          setHeadroomTarget(null);
+          setHeadroomError(null);
+        }}
       />
 
       <RemoveAccountDialog

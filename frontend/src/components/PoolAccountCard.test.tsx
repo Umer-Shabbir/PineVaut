@@ -23,6 +23,8 @@ function account(overrides: Partial<PoolAccount> = {}): PoolAccount {
     totalBytes: 100 * GIB,
     usedBytes: 20 * GIB,
     status: 'active',
+    pausedAt: null,
+    reserveBytes: null,
     linkedAt: '2026-07-01T10:00:00.000Z',
     filesWithCopyHere: 12,
     storedBytes: 15 * GIB,

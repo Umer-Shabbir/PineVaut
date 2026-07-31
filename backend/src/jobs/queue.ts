@@ -31,6 +31,16 @@ export const QUEUE_RESTORE_DRILL = 'restore-drill';
  * retry history.
  */
 export const QUEUE_NODE_COPY = 'node-copy';
+/**
+ * Evening out how full the pooled Drives are (ARCHITECTURE.md §7 "rebalancing",
+ * `src/services/storage.ts` `rebalancePool`).
+ *
+ * Its own queue rather than a housekeeping task, on exactly the argument {@link QUEUE_RESTORE_DRILL}
+ * makes: the housekeeping list is what the cron ping enqueues every few minutes, and a rebalance on it
+ * would move copies between a household's real Drives forever, for as long as any imbalance existed at
+ * all. It is started by an admin, on purpose, and re-queues itself until the pool is inside tolerance.
+ */
+export const QUEUE_POOL_REBALANCE = 'pool-rebalance';
 
 export interface UploadJobData {
   nodeId: string;
@@ -57,6 +67,15 @@ export interface NodeCopyJobData {
 export interface AccountEvacuationJobData {
   /** The Drive leaving the pool. Its copies are re-replicated elsewhere before the row is deleted. */
   googleAccountId: string;
+  /**
+   * The `jobs` row mirroring this departure, so the admin queue view has something to show and the
+   * evacuation has somewhere to report a failure (`src/services/poolJobs.ts`).
+   *
+   * Optional because a payload enqueued before this existed has to keep working: an instance that goes to
+   * sleep mid-evacuation leaves the next pass queued, and that pass must not fail on a missing field
+   * (ARCHITECTURE.md §9).
+   */
+  jobId?: string;
 }
 
 /**
@@ -68,6 +87,7 @@ export interface AccountEvacuationJobData {
 export type HousekeepingTask =
   | 'rebuild-scan'
   | 'token-check'
+  | 'capacity-refresh'
   | 'reservation-sweep'
   | 'trash-purge'
   | 'metadata-backup'
@@ -76,6 +96,15 @@ export type HousekeepingTask =
 
 export interface HousekeepingJobData {
   task: HousekeepingTask;
+}
+
+/**
+ * A rebalance pass. It carries nothing about the pool on purpose — the pool's state at the moment the pass
+ * runs is the input, and capturing any of it here would be capturing a fact that has since changed.
+ */
+export interface PoolRebalanceJobData {
+  /** The `jobs` row this rebalance reports into, and the row an admin cancels to stop it. Optional as above. */
+  jobId?: string;
 }
 
 export interface RestoreDrillJobData {
@@ -98,6 +127,11 @@ export interface RestoreDrillJobData {
 export const HOUSEKEEPING_TASKS: readonly HousekeepingTask[] = [
   'rebuild-scan',
   'token-check',
+  // Right after `token-check` because the two ask Google the same kind of question about the same set of
+  // Drives, and one of them is already the reason a Drive gets marked. It is cheap in the common case: the
+  // task no-ops unless the last reading is older than `capacityRefreshMinutes` (ARCHITECTURE.md §11), so
+  // most passes cost one indexed query and no Google traffic at all.
+  'capacity-refresh',
   'reservation-sweep',
   'trash-purge',
   'metadata-backup',
@@ -119,6 +153,7 @@ export async function startJobRunner(handlers: {
   onHousekeeping: (data: HousekeepingJobData) => Promise<void>;
   onRestoreDrill: (data: RestoreDrillJobData) => Promise<void>;
   onNodeCopy: (data: NodeCopyJobData) => Promise<void>;
+  onPoolRebalance: (data: PoolRebalanceJobData) => Promise<void>;
 }): Promise<void> {
   if (boss) return;
 
@@ -141,6 +176,7 @@ export async function startJobRunner(handlers: {
   await instance.createQueue(QUEUE_HOUSEKEEPING);
   await instance.createQueue(QUEUE_RESTORE_DRILL);
   await instance.createQueue(QUEUE_NODE_COPY);
+  await instance.createQueue(QUEUE_POOL_REBALANCE);
 
   // One upload at a time. This process also serves HTTP on a 512 MB free tier, and an upload job
   // holds a chunk plus its ciphertext in memory (ARCHITECTURE.md §9).
@@ -179,6 +215,17 @@ export async function startJobRunner(handlers: {
     { batchSize: 1, pollingIntervalSeconds: 5 },
     async (jobs) => {
       for (const job of jobs) await handlers.onAccountEvacuation(job.data);
+    },
+  );
+
+  // Same one-at-a-time, slow-poll reasoning as the evacuation, which is the job a rebalance most closely
+  // resembles: each pass holds one chunk's ciphertext in memory while it moves it, and it re-queues itself
+  // until the pool is inside tolerance (src/jobs/poolRebalance.ts).
+  await instance.work<PoolRebalanceJobData>(
+    QUEUE_POOL_REBALANCE,
+    { batchSize: 1, pollingIntervalSeconds: 5 },
+    async (jobs) => {
+      for (const job of jobs) await handlers.onPoolRebalance(job.data);
     },
   );
 

@@ -2,6 +2,7 @@
 // Linking is admin-only by design and has no member-facing counterpart (golden rule §2 #11).
 import { api } from '@/api/client';
 import type { AccountRemoval, PoolAccount, PoolHealth, StartedAccountLink } from '@/types/accounts';
+import type { PoolReport, RebalanceStart } from '@/types/pool';
 
 /**
  * Tag on the message the OAuth popup posts back when Google's consent finishes
@@ -51,4 +52,54 @@ export function removeAccount(id: string): Promise<AccountRemoval> {
  */
 export function renewAccount(id: string): Promise<StartedAccountLink> {
   return api.post<StartedAccountLink>(`/accounts/${id}/renew`);
+}
+
+/**
+ * The three pool-wide facts neither the account list nor the roster can derive: the allocation guardrail,
+ * the pool's headroom, and whether the grants look like a consent screen still in Testing.
+ *
+ * One request rather than three, because they are read together on one screen and the backend's database
+ * is slow on its first query after a quiet period.
+ */
+export function getPoolReport(): Promise<PoolReport> {
+  return api.get<PoolReport>('/accounts/pool-report');
+}
+
+/**
+ * Stops new copies being written to this Drive, without evacuating it.
+ *
+ * The gentle counterpart to removal, for a Drive that is nearly full or whose owner is travelling: what it
+ * already holds stays readable and stays counted, and resuming is instant. Refused when it would leave the
+ * pool with fewer writable Drives than a chunk needs copies — the ApiError carries that reason.
+ */
+export function pauseAccount(id: string): Promise<PoolAccount> {
+  return api.post<{ account: PoolAccount }>(`/accounts/${id}/pause`).then((res) => res.account);
+}
+
+export function resumeAccount(id: string): Promise<PoolAccount> {
+  return api.post<{ account: PoolAccount }>(`/accounts/${id}/resume`).then((res) => res.account);
+}
+
+/**
+ * Sets how much free space PineVault leaves alone on this one Drive.
+ *
+ * `null` means "follow the household setting", which is not the same as passing the number that setting
+ * currently holds — it keeps following it as an admin moves it.
+ */
+export function setAccountReserve(id: string, reserveBytes: number | null): Promise<PoolAccount> {
+  return api
+    .patch<{ account: PoolAccount }>(`/accounts/${id}/reserve`, { reserveBytes })
+    .then((res) => res.account);
+}
+
+/**
+ * Evens out how full the pooled Drives are, by moving copies from the fullest to the emptiest.
+ *
+ * Measured in *fill percentage*, not bytes: a 15 GB Drive and a 2 TB Drive holding the same number of bytes
+ * are not balanced. Nothing has moved by the time this resolves — the work is queued, and the returned
+ * `jobId` is the row to watch it on. Refused when the pool has fewer than two writable Drives or is already
+ * inside its tolerance.
+ */
+export function rebalancePool(): Promise<RebalanceStart> {
+  return api.post<RebalanceStart>('/accounts/rebalance');
 }

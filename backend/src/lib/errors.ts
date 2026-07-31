@@ -94,6 +94,41 @@ export class PasswordChangeRequiredError extends AppError {
   }
 }
 
+/**
+ * The session is real and an admin has suspended this member (`users.suspended_at`,
+ * ARCHITECTURE.md §5 "Suspending a member", DESIGN.md §4.12).
+ *
+ * A distinct code for the same reason {@link PasswordChangeRequiredError} has one: the frontend has to be
+ * able to tell "you may not do this" from "your account is switched off", because only one of them has an
+ * answer the member can act on, and that answer is *talk to the admin* rather than *try again*.
+ *
+ * Like the password gate, `/api/me` stays reachable while it is set — a member who cannot be told why they
+ * are being refused gets a blank app and no explanation, which is the failure DESIGN.md §6.5 exists to
+ * prevent. Everything else answers this.
+ */
+export class AccountSuspendedError extends AppError {
+  constructor(message = 'This account has been suspended. Ask an admin to reinstate it.') {
+    super(403, 'ACCOUNT_SUSPENDED', message);
+  }
+}
+
+/**
+ * The member may browse and download and may not add or destroy anything (`users.read_only_at`,
+ * DESIGN.md §4.12).
+ *
+ * Narrower than the two above and deliberately so: it is raised only by the routes that change what the
+ * pool is holding — upload, copy, delete, purge, empty the trash — and never by browsing, downloading,
+ * renaming, moving or organising. The message names the two things that still work, because a refusal that
+ * doesn't say what *is* possible reads as an outage.
+ */
+export class ReadOnlyError extends AppError {
+  constructor(
+    message = 'This account is read-only: you can browse and download, but not upload or delete. Ask an admin to change it.',
+  ) {
+    super(403, 'READ_ONLY', message);
+  }
+}
+
 export class NotImplementedError extends AppError {
   constructor(message = 'Not implemented yet.') {
     super(501, 'NOT_IMPLEMENTED', message);
@@ -124,6 +159,24 @@ export class UpstreamError extends AppError {
 // for the whole account, or the member's own cap on this space. They read very differently to the
 // person being turned away — one they can fix themselves, the other they can't.
 export type QuotaScope = 'account' | 'space';
+
+/**
+ * One file is larger than this member's own per-file ceiling (`users.max_upload_bytes`,
+ * DESIGN.md §4.12).
+ *
+ * Distinct from {@link QuotaExceededError} because the remedy is different and a member has to be able to
+ * tell them apart: over quota means "free something up or ask for more allowance", and this means "this
+ * file is too big however much room you have". It carries both numbers for the same reason the quota error
+ * does — the upload tray states the arithmetic rather than just refusing.
+ */
+export class UploadTooLargeError extends AppError {
+  constructor(sizeBytes: number, limitBytes: number) {
+    super(409, 'UPLOAD_TOO_LARGE', 'This file is larger than the biggest single upload your account allows.', {
+      sizeBytes,
+      limitBytes,
+    });
+  }
+}
 
 export class QuotaExceededError extends AppError {
   constructor(requiredBytes: number, remainingBytes: number, scope: QuotaScope = 'account') {
