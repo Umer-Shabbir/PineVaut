@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router';
 import App from './App';
 import { watchDevicePreferences } from '@/lib/preferencesStore';
+import './styles/fonts.css';
 import './styles/tokens.css';
 
 const rootElement = document.getElementById('root');

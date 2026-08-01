@@ -462,25 +462,88 @@ export async function deleteAppFile(
 
 // ── Rate limiting (golden rule §2 #8) ───────────────────────────────────────
 
-/** Reads the bits of a googleapis error we can safely act on. Never returns the error itself. */
-function safeErrorShape(err: unknown): { status?: number; reason?: string } {
+/**
+ * Network-transport failure codes: the request never got a response to classify, so there is no
+ * HTTP status at all. These come from Node's socket/TLS/DNS layer (and undici under the hood of
+ * gaxios), not from Drive's API surface — a blip here says nothing about whether the request was
+ * valid, so it is always worth a second attempt.
+ */
+const TRANSIENT_NETWORK_CODES = new Set([
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ECONNABORTED',
+  'ETIMEDOUT',
+  'EAI_AGAIN',
+  'ENOTFOUND',
+  'EPIPE',
+  'UND_ERR_SOCKET',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+]);
+
+/**
+ * Reads the bits of a googleapis error we can safely act on. Never returns the error itself.
+ * Exported for the classification unit tests only — every other caller goes through
+ * {@link withGoogleRetry}, which is the one that actually needs a live Google call to exercise.
+ */
+export function safeErrorShape(err: unknown): { status?: number; reason?: string; networkCode?: string } {
   if (typeof err !== 'object' || err === null) return {};
-  const candidate = err as { status?: unknown; code?: unknown; errors?: unknown };
-  const rawStatus = typeof candidate.status === 'number' ? candidate.status : candidate.code;
-  const status = typeof rawStatus === 'number' ? rawStatus : undefined;
-  const firstError = Array.isArray(candidate.errors) ? (candidate.errors[0] as { reason?: unknown }) : undefined;
+  const candidate = err as {
+    status?: unknown;
+    code?: unknown;
+    errors?: unknown;
+    response?: { status?: unknown; data?: { error?: { code?: unknown; errors?: unknown } } };
+    cause?: { code?: unknown };
+  };
+
+  // googleapis/gaxios usually attaches the real HTTP status directly, but on some error shapes
+  // (and always on a thrown gaxios response error) it only lives one level down at `.response`.
+  const rawStatus =
+    (typeof candidate.status === 'number' ? candidate.status : undefined) ??
+    (typeof candidate.code === 'number' ? candidate.code : undefined) ??
+    (typeof candidate.response?.status === 'number' ? candidate.response.status : undefined) ??
+    (typeof candidate.response?.data?.error?.code === 'number' ? candidate.response.data.error.code : undefined);
+  const status = rawStatus;
+
+  const firstError =
+    (Array.isArray(candidate.errors) ? (candidate.errors[0] as { reason?: unknown }) : undefined) ??
+    (Array.isArray(candidate.response?.data?.error?.errors)
+      ? (candidate.response.data.error.errors[0] as { reason?: unknown })
+      : undefined);
   const reason = typeof firstError?.reason === 'string' ? firstError.reason : undefined;
-  return { status, reason };
+
+  // A network error's code is a string (e.g. 'ETIMEDOUT'), sometimes on the error itself and
+  // sometimes on the `cause` a fetch/undici wrapper attaches it to.
+  const rawNetworkCode =
+    (typeof candidate.code === 'string' ? candidate.code : undefined) ??
+    (typeof candidate.cause?.code === 'string' ? candidate.cause.code : undefined);
+  const networkCode = rawNetworkCode !== undefined && TRANSIENT_NETWORK_CODES.has(rawNetworkCode) ? rawNetworkCode : undefined;
+
+  return { status, reason, networkCode };
 }
 
 // A 403 from Drive is ambiguous: it's either "slow down" or "you may not do that". Only the
 // rate-limit reasons are worth retrying; a permissions 403 would just fail four times slower.
 const RATE_LIMIT_REASONS = new Set(['rateLimitExceeded', 'userRateLimitExceeded', 'quotaExceeded']);
 
-function isRetryable({ status, reason }: { status?: number; reason?: string }): boolean {
+/** Exported for the classification unit tests only — see {@link safeErrorShape}. */
+export function isRetryable({
+  status,
+  reason,
+  networkCode,
+}: {
+  status?: number;
+  reason?: string;
+  networkCode?: string;
+}): boolean {
+  // No HTTP status at all means the request never reached Drive's API to be classified — a
+  // transport-layer blip, not a rejection. Worth a second try precisely when it matches a known
+  // transient code; an unrecognised statusless error still fails fast rather than looping blind.
+  if (status === undefined) return networkCode !== undefined;
   if (status === 429) return true;
   if (status === 403) return reason !== undefined && RATE_LIMIT_REASONS.has(reason);
-  return status !== undefined && status >= 500 && status < 600;
+  return status >= 500 && status < 600;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -495,7 +558,8 @@ async function withGoogleRetry<T>(operation: string, call: () => Promise<T>): Pr
       const shape = safeErrorShape(err);
       if (attempt >= maxAttempts || !isRetryable(shape)) {
         // Status only — the error object itself is never logged, it can contain the token.
-        console.warn(`Google ${operation} failed (status ${shape.status ?? 'unknown'}) after ${attempt} attempt(s).`);
+        const label = shape.networkCode ?? shape.status ?? 'unknown';
+        console.warn(`Google ${operation} failed (status ${label}) after ${attempt} attempt(s).`);
         throw new UpstreamError();
       }
       // Full jitter, so two accounts linked back to back don't retry in lockstep.

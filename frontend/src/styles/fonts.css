@@ -1,0 +1,12 @@
+/* Self-hosted Plus Jakarta Sans (brand system §4), so first paint never blocks on a font CDN — the
+   same offline-first rule tokens.css has carried since design system v2. One variable woff2 covers
+   the whole 400-800 weight range this app uses (Google Fonts serves the family as a single variable
+   file rather than five static ones), so this is one @font-face rather than five.
+   SIL Open Font License 1.1 — free to redistribute; source: fonts.google.com/specimen/Plus+Jakarta+Sans. */
+@font-face {
+  font-family: 'Plus Jakarta Sans';
+  src: url('./fonts/PlusJakartaSans-Variable.woff2') format('woff2-variations'), url('./fonts/PlusJakartaSans-Variable.woff2') format('woff2');
+  font-weight: 300 800;
+  font-style: normal;
+  font-display: swap;
+}

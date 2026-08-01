@@ -1,3 +1,4 @@
+import logoIcon from '@/Assets/LogoIcon.png';
 import './Logo.css';
 
 interface LogoProps {
@@ -10,25 +11,19 @@ interface LogoProps {
 }
 
 /**
- * DESIGN.md §6.4 — the brand lockup: a filled accent tile carrying a hexagon, plus the wordmark.
+ * PineVault Brand Design System v1.0 §1 — the secondary lockup for in-app use: the icon (pine +
+ * cloud + vault, cropped from the brand mark) plus the wordmark, no tagline. The full primary
+ * lockup with the tagline belongs to marketing surfaces, not the dashboard chrome.
  *
- * The hexagon is the only decorative shape in the system and it earns its place by being the one
- * thing that has to be recognisable at 28px. It is drawn rather than imported so it inherits
- * `currentColor` and comes out right in both themes without a second asset.
+ * The icon is a raster (the source logo is illustrated with gradients, not a shape that reduces to
+ * a clean single-colour line drawing), so unlike the previous drawn hexagon it does not inherit
+ * `currentColor` — it is the same image in both themes, which the brand mark is designed for: its
+ * background is transparent-safe white space rather than an accent tile.
  */
 export function Logo({ markOnly = false }: LogoProps) {
   return (
     <span className="pv-logo">
-      <span className="pv-logo__mark" aria-hidden="true">
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-          <path
-            d="M8 1.9 13.3 5v6.1L8 14.1 2.7 11.1V5L8 1.9Z"
-            stroke="currentColor"
-            strokeWidth="1.6"
-            strokeLinejoin="round"
-          />
-        </svg>
-      </span>
+      <img className="pv-logo__mark" src={logoIcon} alt="" width={28} height={28} />
       <span className={markOnly ? 'pv-logo__word pv-logo__word--hidden' : 'pv-logo__word'}>PineVault</span>
     </span>
   );
