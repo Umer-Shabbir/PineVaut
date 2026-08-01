@@ -8,7 +8,7 @@ export interface Job {
   id: string;
   type: string;
   nodeId: string | null;
-  nodeName: string;
+  nodeName: string | null;
   status: JobStatus;
   progress: number | null;
   error: string | null;

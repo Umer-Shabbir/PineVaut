@@ -147,12 +147,32 @@ export async function reserveUpload(
   }
 
   const chargeableBytes = superseded ? Math.max(sizeBytes - (superseded.sizeBytes ?? 0), 0) : sizeBytes;
-  const room = await checkRoomFor(ownerUserId, spaceId, chargeableBytes);
-  if (!room.ok) throw new QuotaExceededError(chargeableBytes, room.remainingBytes, room.scope);
 
-  // One transaction, because for the instant between the insert and the supersede two live siblings
-  // share one name — a state ARCHITECTURE.md §4 records everything downstream as assuming impossible.
+  /**
+   * **The room check and the reservation insert now share one lock, per member.**
+   *
+   * `used_bytes` is deliberately not a stored counter (ARCHITECTURE.md §4: "there's no second counter
+   * that can drift from the tree itself") — it's always `SUM(nodes.size_bytes)` read fresh. That is
+   * correct for one upload at a time, and wrong for two: `checkRoomFor` reading the sum and this
+   * function's insert committing it were two separate round-trips, so several files dropped together
+   * (a folder upload, or just a multi-select) could all read "room for this" before any of their inserts
+   * were visible to the others, and all be admitted — oversubscribing the same allowance the check exists
+   * to enforce.
+   *
+   * `pg_advisory_xact_lock` serializes concurrent reservations for the *same* member without taking a row
+   * or table lock that would slow down anybody else's upload: it blocks only another call that asks for
+   * this exact key, held for the lifetime of this transaction and released automatically on commit or
+   * rollback. Keyed on the user id (hashed to a bigint, which is all a Postgres advisory lock takes) —
+   * two different members uploading at once never wait on each other.
+   */
   const { node, job } = await db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${ownerUserId}))`);
+
+    const room = await checkRoomFor(ownerUserId, spaceId, chargeableBytes);
+    if (!room.ok) throw new QuotaExceededError(chargeableBytes, room.remainingBytes, room.scope);
+
+    // One transaction, because for the instant between the insert and the supersede two live siblings
+    // share one name — a state ARCHITECTURE.md §4 records everything downstream as assuming impossible.
     const [inserted] = await tx
       .insert(nodes)
       .values({

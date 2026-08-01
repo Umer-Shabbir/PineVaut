@@ -297,10 +297,33 @@ export function UploadProvider({ userId, notifyUploadFinished, notifyUploadFaile
         .then((jobs: Job[]) => {
           let anyFinished = false;
           const announce: { text: string; danger: boolean }[] = [];
+          // Jobs already claimed by a tracked upload, so the name-based fallback below never double-matches
+          // one job to two rows.
+          const claimedJobIds = new Set(jobIdByUploadIdRef.current.values());
           setUploads((prev) => {
             let changed = false;
             const next = prev.map((u) => {
-              const jobId = jobIdByUploadIdRef.current.get(u.id);
+              let jobId = jobIdByUploadIdRef.current.get(u.id);
+              // A resumed transfer that had already fully arrived settles with no response body (tus
+              // settles on the `HEAD` that discovered the offset, not the `PATCH` that would have carried
+              // one — src/api/upload.ts's `onAccepted(null)` case), so this upload was never given a jobId
+              // to follow and would otherwise sit at "working" forever, invisible to every poll after this
+              // one. It is still the same file with the same name in the same tray, and the tray already
+              // scopes `/api/jobs` to this member, so matching by name against whichever of their own
+              // upload jobs isn't already spoken for recovers the row rather than losing it silently.
+              if (!jobId && u.status === 'working') {
+                const match = jobs.find(
+                  (j) => j.type === 'upload' && j.nodeName === u.name && !claimedJobIds.has(j.id),
+                );
+                if (match) {
+                  jobId = match.id;
+                  jobIdByUploadIdRef.current.set(u.id, jobId);
+                  claimedJobIds.add(jobId);
+                  // Written back so a later reload's restore (which reads `entry.jobId` straight off the
+                  // stored row) finds it too, instead of repeating this same recovery from scratch.
+                  void markHeld(indexedDbUploadStore, u.id, { jobId }).catch(() => {});
+                }
+              }
               const job = jobId ? jobs.find((j) => j.id === jobId) : undefined;
               if (!job) return u;
               const status = jobStatusToUploadStatus(job.status);
@@ -342,17 +365,25 @@ export function UploadProvider({ userId, notifyUploadFinished, notifyUploadFaile
    * Puts back the uploads a reload (or, now, a route change) interrupted (DESIGN.md §4.11,
    * `lib/offlineUploadQueue.ts`). Runs once per member — the ref, not the dependency list, guarantees
    * that, because `startTransfer` is a new identity across renders.
+   *
+   * **The ref is only claimed once the restore genuinely completes, not when it starts.** It used to be
+   * claimed up front, which is wrong under React 18 StrictMode (and any other double-invoke of an effect):
+   * the first mount's cleanup sets `cancelled = true` before `restore()` gets anywhere, and the second,
+   * real mount then saw the ref already claimed and skipped restoring entirely — silently, because
+   * `uploads` simply stayed empty and the tray had nothing to show. Claiming it only on an uncancelled
+   * completion means a cancelled attempt leaves the ref clear, so the next real mount tries again.
    */
   const restoredRef = useRef<string | null>(null);
   useEffect(() => {
     if (!offlineQueueAvailable() || restoredRef.current === userId) return;
-    restoredRef.current = userId;
     let cancelled = false;
 
     async function restore() {
       const held = await heldFor(indexedDbUploadStore, userId).catch(() => []);
+      if (cancelled) return;
+      restoredRef.current = userId;
       const interrupted = held.filter((entry) => entry.phase !== 'offline');
-      if (cancelled || interrupted.length === 0) return;
+      if (interrupted.length === 0) return;
 
       setUploads((prev) => {
         const known = new Set(prev.map((u) => u.id));

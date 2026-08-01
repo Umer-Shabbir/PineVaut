@@ -238,6 +238,14 @@ export async function countPausedAccounts(): Promise<number> {
  * Refuses rather than degrading when the pool can't hold {@link REPLICA_COUNT} copies: a file
  * stored once looks stored but isn't survivable, and silently dropping to one copy would void the
  * guarantee in ARCHITECTURE.md §7 without anyone noticing (AGENTS.md §12 "fail safe").
+ *
+ * **The copies are written concurrently, not one after another.** They go to different Drives by
+ * construction ({@link chooseTargets} excludes an account already holding this chunk), so there is no
+ * shared rate limit or connection between them worth serializing for — only wall-clock, which used to
+ * be `REPLICA_COUNT` round trips to Google back to back for every single chunk of every upload. If one
+ * copy fails while another has already landed, the one that landed is rolled back before the error
+ * propagates: {@link placeChunk} promises all of `wanted` or none, exactly as it did when a failure
+ * partway through the sequential loop left only the earlier copies to roll back.
  */
 export async function placeChunk(chunkId: string, blob: Buffer): Promise<ChunkPlacement[]> {
   const wanted = await replicaCount();
@@ -259,10 +267,22 @@ export async function placeChunk(chunkId: string, blob: Buffer): Promise<ChunkPl
     );
   }
 
-  const placements: ChunkPlacement[] = [];
-  for (const [copyIndex, accountId] of targets.entries()) {
-    placements.push(await writeCopyTo(chunkId, blob, accountId, copyIndex));
+  const outcomes = await Promise.allSettled(
+    targets.map((accountId, copyIndex) => writeCopyTo(chunkId, blob, accountId, copyIndex)),
+  );
+
+  const placements = outcomes
+    .filter((o): o is PromiseFulfilledResult<ChunkPlacement> => o.status === 'fulfilled')
+    .map((o) => o.value);
+  const failure = outcomes.find((o): o is PromiseRejectedResult => o.status === 'rejected');
+
+  if (failure) {
+    // At least one Drive took its copy; the chunk isn't survivable at fewer than `wanted`, so that
+    // copy is not left as an orphan the redundancy scan would otherwise have to find later.
+    if (placements.length > 0) await rollbackPlacements(placements);
+    throw failure.reason;
   }
+
   return placements;
 }
 

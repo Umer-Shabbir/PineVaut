@@ -214,13 +214,20 @@ export async function startJobRunner(handlers: {
   await instance.createQueue(QUEUE_POOL_REBALANCE);
   await instance.createQueue(QUEUE_MEMBER_TREE_REKEY);
 
-  // One upload at a time. This process also serves HTTP on a 512 MB free tier, and an upload job
-  // holds a chunk plus its ciphertext in memory (ARCHITECTURE.md §9).
+  // Up to 3 uploads at once rather than 1. This process also serves HTTP on a 512 MB free tier, and
+  // an upload job holds one chunk's plaintext plus its ciphertext in memory at a time
+  // (ARCHITECTURE.md §9) — at the default 8 MiB piece size that's roughly 16 MiB per job in flight,
+  // so 3 concurrent jobs costs on the order of 50 MiB, which a 512 MB instance that is mostly idle
+  // between requests can afford. `Promise.all` rather than the previous `for...of` is what actually
+  // spends the larger batch: pg-boss's `batchSize` only controls how many jobs one poll *fetches* —
+  // a handler that still awaited them one at a time inside the loop would have fetched 3 and run them
+  // sequentially anyway. A household with more than one member uploading at once (or one member
+  // dropping several files together) no longer queues behind a single in-flight transfer.
   await instance.work<UploadJobData>(
     QUEUE_UPLOAD,
-    { batchSize: 1, pollingIntervalSeconds: 2 },
+    { batchSize: 3, pollingIntervalSeconds: 2 },
     async (jobs) => {
-      for (const job of jobs) await handlers.onUpload(job.data);
+      await Promise.all(jobs.map((job) => handlers.onUpload(job.data)));
     },
   );
 
