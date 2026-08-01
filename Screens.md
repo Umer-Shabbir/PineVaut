@@ -441,6 +441,15 @@ health. At the foot of the panel, a compact bar showing how much of their
 allowance the current person has used, with the figure always spelled out.
 Admins have an allowance too and see it here as well.
 
+*The admin list has grown since that paragraph was written, and the ordering
+principle rather than the count is what matters:* the pool's state first, then the
+things an admin manages, then what has happened, then the policy they occasionally
+adjust. **Activity** (Screen 23, added 2026-07-31) sits between Accounts and
+Settings for exactly that reason — finding out what happened is a step you take
+after looking at the pool and before changing how it behaves. It carries its own
+glyph, a pulse: the clock is already Recent and a list would read as another file
+view.
+
 The selected destination is marked three ways at once — the accent tint behind
 it, a 2px accent rule down its left edge, and medium rather than regular weight.
 Never by colour alone.
@@ -725,13 +734,37 @@ is turned away before a single byte uploads, with a row stating the arithmetic
 plainly — this file needs 4.2 GB and 1.1 GB remains. Explained and graceful.
 Never silent, never scolding.
 
+**Two more refusals, and each needs its own sentence rather than the allowance
+one** (added 2026-07-31, `DESIGN.md` §4.12). An admin can now set a **largest
+single upload** per member, and can make a member **read-only**. Both are turned
+away before a byte moves, like the allowance, and both have to be distinguishable
+from it because the remedies differ and only one is anything the member can act on:
+
+  · **too large** — this file is bigger than the largest single upload this account
+    allows, whatever room is left. State both figures, the way the allowance
+    refusal states its two. Freeing up space will not help, so do not imply it.
+  · **read-only** — this account can browse and download but not upload. Say what
+    still works, and say to ask an admin. A refusal that names only what is
+    forbidden reads as an outage.
+
+For read-only the better answer is not to offer the upload at all: the button and
+the dropzone should be absent rather than present-and-refusing. The row exists for
+the case where the state changed mid-session.
+
+There is also a **threshold short of the allowance** an admin can set, and it is
+the opposite of a refusal — nothing is ever turned away for passing it. It belongs
+in the same place the allowance figure already appears, as a quiet notice that the
+member is running low, and it must never be dressed as an error.
+
 Neither a refusal nor an unanswered question counts toward the header's "3 of 5
 files" — the count would never reach its total.
 
 FRAMES  drop target at rest · mid-drag · the tray with every condition visible at
 once · a name-taken row for a file and for a folder · the batch controls with only
 some of them applicable · a folder upload showing paths · the tray collapsed · the
-over-allowance refusal · the mobile bottom sheet. Light and dark.
+over-allowance refusal · the too-large refusal beside it, so the two can be told
+apart · the browser with uploading absent because the account is read-only · the
+mobile bottom sheet. Light and dark.
 ```
 
 ---
@@ -1015,8 +1048,39 @@ many are not. Each links onward to its own page.
 
 Order this page by urgency, never by visual symmetry.
 
+**A guardrail, not just an epitaph** (added 2026-07-31, `DESIGN.md` §4.4, §4.12).
+Over-allocation has always been permitted and this page has always said so *once
+it had happened*. What was missing is the warning on the way there: a threshold
+the admin sets, so the caution can arrive before the line is crossed rather than
+after. Both cautions live in the same place with the pool's own figures, and the
+earlier one **names the threshold it is measuring against** — a percentage with no
+stated line is a number an admin cannot argue with or move. It says plainly that
+nothing is wrong yet and how much is still unpromised, because nothing is. The
+third state needs its own **word** in the view switcher, not a tone on the same
+word: colour never carries meaning alone.
+
+In the allocation view, one more line — how much of that capacity is actually
+free and *reachable* right now, against how much is held back as headroom or
+sitting on a paused Drive. It belongs in this view and nowhere else: the promise
+arithmetic above is measured against total capacity, as an allowance always has
+been, and this is the figure an upload will really find.
+
+**A guess at the one setting the app cannot read** (added 2026-07-31,
+`ARCHITECTURE.md` §9). If Drive permissions here keep lapsing about a week after
+they are granted, on more than one Drive, that is the signature of a Google
+consent screen still set to Testing — which expires access after seven days no
+matter what PineVault does. The app cannot read that setting; it can recognise the
+pattern. So this is a **heuristic and must be worded as one**: it shows its
+evidence (how many Drives, how quickly), names the setting to go and check, and
+says that reconnecting Drives will not fix it. State it **above** the lapsed
+Drives it explains, because it is their likely cause — an admin who reconnects five
+Drives without being told this will be doing it again next week.
+
 FRAMES  everything healthy · three problems needing attention · the pool
-over-allocated · mobile. Light and dark.
+over-allocated · the pool nearing its threshold, with the threshold named · the
+consent-screen heuristic stated above the lapsed Drives it explains · the
+allocation view showing reachable free space against headroom · mobile. Light and
+dark.
 ```
 
 ---
@@ -1098,10 +1162,72 @@ Never depict a token, a fragment of one, a client secret, or an internal
 identifier. The health of an account is a single word and an icon and nothing
 else — not even partially masked credentials.
 
+**Paused, headroom and evening the Drives out** (added 2026-07-31,
+`DESIGN.md` §4.12, `ARCHITECTURE.md` §7). Three additions, and the first of them
+is a rule about the pill rather than a new pill.
+
+**A paused Drive shows a second pill beside the health one, never instead of it.**
+The two are independent facts — one is about Google's permission, the other about
+a decision an admin made — and a Drive whose permission has lapsed *and* which was
+paused is both things at once. One pill could only ever say whichever happened
+last. Paused is neutral-toned, not a warning: somebody chose it.
+
+Under the pills, when paused, one paragraph saying what pausing does and — more
+importantly — what it does **not** do: no new copies are written here, and
+everything already on it stays readable and still counts towards the pool, so
+nothing was moved. An admin who reads "paused" as "the files here are now at risk"
+would evacuate a Drive they only meant to rest.
+
+The card's actions become Pause / Resume beside Remove, with the gentler one
+first. Neither appears for a Drive that is already leaving — pausing it would mean
+nothing, since its copies are already being rebuilt elsewhere. Pausing can be
+refused when it would leave the pool too few writable Drives to store a file; that
+refusal arrives as its own sentence rather than being predicted by a disabled
+button, because the answer depends on every other Drive.
+
+Each card also carries **its headroom** in one line, and the line's whole job is
+distinguishing two things a number alone cannot: "keeps 50 GB free, following the
+household setting" from "keeps 50 GB free — its own setting". The difference is
+whether it keeps following as the admin moves the setting. Its editor is a small
+dialog with that choice stated as two options rather than as an empty field,
+because clearing a number box to mean "default" is indistinguishable from clearing
+it to type a new one.
+
+Above the cards, the pool's own headroom: how many Drives can take a new copy
+against how many copies a file needs, and how much is being held back in reserve.
+When those two numbers say the pool cannot place a chunk, the block says uploads
+are being refused and names the three ways out — add a Drive, lower the headroom,
+resume a paused one — with the count of paused Drives if there are any.
+
+Each card also carries **its end of life** (added 2026-07-31,
+`DESIGN.md` §4.12, `ARCHITECTURE.md` §7 "Drive lifecycle"), in one line beneath
+the headroom line: "No end-of-life date set" with a "Set end of life" button, or
+"Planned to leave the pool by [date]" with the button now reading "Change end of
+life". This is a schedule, not a status — it says nothing about whether the Drive
+is currently being emptied, which is what the "Leaving the pool" pill is for, and
+setting a date changes nothing about the card's other figures. Its editor follows
+the headroom editor's own idiom exactly: "No end-of-life date" and "Set a date" as
+two stated options rather than an empty field that could mean either "no schedule"
+or "haven't typed one yet", with a plain date picker underneath the second one and
+a sentence above both saying what a date actually does — PineVault starts moving
+this Drive's files to other Drives automatically ahead of it, the same evacuation
+"Remove from pool" runs on demand.
+
+And one header action, **"Even out the Drives"**, shown only once there are two to
+balance between. It measures how full each Drive is as a percentage, not in bytes,
+and moves copies from the fullest to the emptiest without ever changing how many
+copies a file has. Its toast says the spread it found and that the work runs in the
+background, and points at Activity to watch it.
+
 FRAMES  several accounts in mixed health · one with lapsed permission, showing
-its renew action · the empty state for a fresh install, which says no Drives have
-been added yet, explains in one line that pool capacity comes from linked Google
-accounts, and offers the primary action · mobile. Light and dark.
+its renew action · one paused, showing the second pill and its paragraph · one
+both paused *and* lapsed, showing both pills · one following the household
+headroom and one carrying its own · the headroom editor in both of its two states
+· one carrying a planned end-of-life date, and the end-of-life editor in both of
+its two states · the pool-headroom block in its ordinary and its refusing-uploads
+form · the empty state for a fresh install, which says no Drives have been added
+yet, explains in one line that pool capacity comes from linked Google accounts,
+and offers the primary action · mobile. Light and dark.
 ```
 
 ---
@@ -1356,6 +1482,18 @@ remove.
 The storage bar turns warning as it nears the allowance and danger at or past it,
 always with the numbers present so colour never carries the meaning alone.
 
+**The role pill gains company** (added 2026-07-31, `DESIGN.md` §4.12). A member can
+now be suspended or read-only, independently of each other and of their role, so
+that cell holds up to three pills rather than one. It has to: this list is where an
+admin arrives with the question *why can't they do that*, and a roster whose only
+state column is the role cannot answer it. Wrap and stack rather than widening the
+column — two rows of pills beats a horizontal scroll.
+
+The controls themselves are **not** here. They live on the one-member page
+(Screen 14), where each has room for the sentence that says what it does; a
+suspend switch in a row action would be four words with no consequence attached,
+which is exactly the trap Screen 18's own note describes.
+
 Beneath the list, one honest line comparing everything promised to members against
 what the pool actually holds, tinted with warning when promises exceed capacity,
 and explained in a sentence: over-allocation is permitted, but members may meet a
@@ -1478,9 +1616,70 @@ types, not their folder structure, not a count. The admin manages capacity and
 access; the isolation between members is real and enforced, and the admin's own
 interface is the first place that has to respect it.
 
+**The access controls** (added 2026-07-31, `DESIGN.md` §4.12). Until this, an
+admin had two answers to "this person shouldn't be doing that": change their
+allowance, or remove them — and removal destroys everything they own and cannot be
+undone. Everything here sits in that gap, in the Access card below the role.
+
+When either is in force, say so **at the top of the card**, with the date, before
+any control — an admin arriving to work out why somebody is stuck should read the
+answer before the switches. Both when both are true; they are independent.
+
+Four controls, and **every one of them states its own consequence in a sentence**,
+because none is guessable from its label:
+
+  · **Suspend this account** — they cannot sign in, and every file they have is
+    kept. Say the second half explicitly: without it, "suspend" reads as a soft
+    delete. This is the reversible answer, unlike removing them.
+  · **Read-only** — they browse, search, preview and download; uploading, copying
+    and deleting are refused. Say that renaming, moving and organising still work.
+    The line is drawn at changing what the pool stores, and a member told only
+    "read-only" would reasonably assume otherwise.
+  · **Ask for a new password** — their current one keeps working and they choose a
+    replacement next time they sign in. Distinguish it from Reset password in the
+    same card: that one replaces the password now and produces a link to hand over,
+    this one hands over nothing.
+  · **Limits** — a largest single upload, and a warning threshold short of the
+    allowance. Empty means no limit in both, and the placeholder should say so
+    rather than showing a zero. The threshold is advisory: say plainly that nothing
+    is ever refused for passing it, because a "warning" that refused would be a
+    different feature. A threshold above the allowance could never fire, so refuse
+    it in the form and say why.
+
+Two of these must not be offered at all rather than offered and refused: an admin
+cannot suspend **themselves**, and cannot suspend the **last admin who can still
+sign in**. Both cases replace the switch's help with the reason. Reinstating stays
+available in both — a household that suspended its second-to-last admin has to be
+able to undo it.
+
+**Handing over their files** (added 2026-07-31). One more action beside Reset
+password: it moves everything this member owns to another member, whole spaces at
+a time, keeping the structure they gave it. It belongs beside the reset and *not*
+beside "Remove member" — it is not itself destructive, and putting it next to the
+irreversible action would read as part of it.
+
+Its dialog asks who, and says the thing an admin needs before choosing: how much
+is moving, onto whose allowance, and whether that will put them over it — allowed,
+never refused, but they will be stuck. A suspended recipient is refused before the
+request, because they could not sign in to reach what they own.
+
+Afterwards **the dialog stays open and becomes the report**, because "it worked" is
+not enough to act on when the next step is usually a removal. It says how many
+spaces and files arrived, which spaces had to be renamed because the recipient
+already had one by that name (with both names), how many sub-allowances were
+cleared and why, and whether the recipient is now over their allowance. Counts and
+bytes only — never a file or folder name. Space names *are* shown, and that is a
+different thing: a space is a container that appears in the roster, not a file the
+member stored.
+
 FRAMES  default · changing the allowance with the live preview showing · the
 warning when the household becomes over-promised · the block when the new
-allowance sits below actual use · mobile. Light and dark.
+allowance sits below actual use · the access card with nothing set · with
+suspended and read-only both in force · the suspend switch refused because it is
+the admin's own account, and again because they are the last admin · the limits
+with a threshold above the allowance, refused · the hand-over dialog asking, and
+the same dialog as a report with renames, cleared caps and an over-allowance
+warning · mobile. Light and dark.
 ```
 
 ---
@@ -1557,12 +1756,25 @@ When something has been moved or deleted: this file or folder isn't here any mor
 When the server itself fails: something went wrong at our end, with a way to try
 again.
 
+**A fourth, and it is the only one of the four that is nobody's mistake** (added
+2026-07-31, `DESIGN.md` §4.12). When an account has been **suspended**, the member
+signs in successfully and then everything is refused. That must not present as any
+of the three above: it is not a mislaid file, not a page they should not have
+reached, and not a fault. Say plainly that the account has been suspended, that
+**nothing they have stored has been touched**, and that an admin can reinstate it —
+those three sentences, in that order. The second is the one that matters most and
+is the easiest to leave out.
+
+It has no primary action, because there is nothing the member can do here; the
+only offer is to sign out. This is the one dead end where an unhelpful "try again"
+would be actively misleading.
+
 At most a single line-drawn icon. Muted text. One primary action each. Never lead
 with a numeric error code, never expose anything technical, and never apologise
 excessively — a member who mistypes an address should feel gently redirected, not
 accused or alarmed.
 
-FRAMES  all three, light and dark.
+FRAMES  all four, light and dark.
 ```
 
 ---
@@ -2079,4 +2291,116 @@ FRAMES, light and dark
   the file browser in both layouts and both row heights — the four states this
     screen is really about
   mobile, where the control drops under its own label
+```
+
+---
+
+# SCREEN 23 — Activity
+
+```
+CONTEXT, TONE, UNIVERSAL RULES  as Screen 12.
+TOKENS  DESIGN.md §6.2.
+
+── THE SCREEN ──────────────────────────────────────────────────────────
+
+Design the admin screen reached from "Activity" in the sidebar, between Accounts
+and Settings (DESIGN.md §4.12). Three readings of what the vault has been doing:
+the queue, the changes admins have made, and how storage has moved over time.
+
+**Why it is one screen and not three.** They answer one question between them —
+"what has been happening, and is any of it wrong" — and an admin arrives with
+that question rather than with one of its three parts. A segmented control in the
+header switches between them, the way Screen 9's does over the pool's three
+readings. Jobs is the default because it is the only one that can be *acted* on.
+
+**The rule that shapes the first view more than any other: it shows no file
+names.** Screen 14 forbids the admin's interface from revealing what a member has
+stored — "not their names, not their types, not their folder structure, not a
+count" — and a pool-wide queue listing every upload by filename is exactly that
+arriving through a different door. The server does not send them. So an upload row
+says whose it is and how it is going, and nothing about the file. This is not a
+gap to be filled in later; it is the screen working.
+
+**Jobs.** Every job in the system, newest first, with a second segmented control
+over All / Unfinished / Failed. Each row has three parts: what the job is, how it
+is going, and what can be done about it.
+
+  · What it is, in the household's words rather than the queue's — "Storing a
+    file", "Emptying a Drive", "Evening out the Drives". Beside it, the subject
+    when there is one: a Drive's address, or "the pool". For a member's upload,
+    their name instead. Never both, because a job is only ever one of the two.
+  · How it is going: one pill (Waiting / Working / Done / Failed) at a fixed
+    column width so they line up down the list — a ragged status column is much
+    harder to scan for the one that failed. A determinate percentage gets a meter
+    under the pill; nothing else does.
+  · What can be done: Stop, Try again, or **a sentence saying why not**.
+
+That last part is the one worth getting right. A failed upload genuinely cannot
+be retried from here — the bytes only ever existed in the browser that sent them
+(DESIGN.md §4.11) — so the row says the member has to choose the file again
+rather than showing a button that would fail. The same is true of a folder copy.
+The two pool jobs *can* be retried, and for them "try again" honestly means
+measure the pool as it is now and carry on, not replay the failed attempt.
+
+Stopping needs one more sentence of honesty in its confirmation toast: a pass
+already inside a Drive upload finishes on its own, because nothing can interrupt
+it. And stopping an evacuation puts the Drive back in the pool — it does not
+leave a half-emptied Drive waiting to be deleted.
+
+Above the list, the two counts worth a glance: how many are unfinished and how
+many failed, with the failed count also on the view's own label so an admin on
+another view can see it without coming here.
+
+Empty is the good case and should read as one. "Nothing in the queue", not an
+error state — uploads and pool work appear here while they run.
+
+**Admin actions.** What the admins have done: who linked or removed a Drive,
+changed an allowance, reset a password, suspended somebody, moved a setting.
+Newest first, and paged rather than capped — the reason to read an audit log is
+usually to find one thing that happened a while ago, so the header says "showing
+50 of 214" rather than implying there are fifty.
+
+Each row: the action in plain words, the subject beside it, the server's own
+already-worded sentence under it, and on the right the admin who did it with when.
+Do not compose prose from the parts — the sentence arrives written.
+
+Two details that are not incidental. An action from an admin who has since been
+removed reads "A former admin", which is the truth rather than a gap. And a row
+about an invite says an invite was issued and **never shows the link**: it is a
+working credential, in the same class as a token.
+
+This view does not conflict with Screen 14's rule. That rule is about a member's
+files; the subject of every row here is an action the admin themselves took, and
+it carries only a label they were already looking at when they took it.
+
+**Storage report.** Three figures across the top, then per-Drive detail, over a
+window the admin picks (7 days / 30 days / a year).
+
+  · Uploads succeeded, as a percentage, with the two counts under it. When
+    nothing was attempted this shows a dash and says so — a rate over zero
+    attempts is not a perfect score, and printing one would be the report
+    inventing good news.
+  · Average time to write one copy, and how many copies that is across.
+  · Redundancy now, thin and unrecoverable, with how many samples it is from.
+
+Then one row per Drive: what PineVault holds there, whether that grew or shrank
+over the window, its own average write time, and a meter for how full it is. A
+figure and a direction, not a sparkline — three little charts on an admin page
+would be decoration, where "up 4 GB over the month" is a fact.
+
+If the scheduled upkeep has never run there is nothing to chart, and the empty
+state says exactly that and points at Settings, rather than showing an empty
+graph that reads as "nothing happened".
+
+FRAMES, light and dark
+  Jobs with a mix of states, including a failed upload showing its reason
+    instead of a Try again button
+  Jobs with a failed evacuation, and its Stop confirmation
+  Jobs filtered to Failed, and Jobs empty
+  Admin actions with a spread of kinds, including one from a former admin
+  Admin actions empty
+  The storage report over 30 days, and with no samples at all
+  The storage report with a Drive that shrank and one that grew
+  mobile, where each row stacks — the description and the reason-it-cannot-be-
+    retried are both sentences and must not be squeezed into three columns
 ```

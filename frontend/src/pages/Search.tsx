@@ -242,6 +242,7 @@ export default function Search() {
       breadcrumbItems={[{ id: null, label: 'Search' }]}
       onNavigateBreadcrumb={() => {}}
       onUploadClick={() => {}}
+      maintenanceMode={user.maintenanceMode}
     >
       <PageHeader
         title="Find a file"

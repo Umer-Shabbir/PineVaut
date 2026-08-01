@@ -68,7 +68,7 @@ vi.mock('@/jobs/queue', () => ({
     'trash-purge',
     'metadata-backup',
     'integrity-scan',
-    'key-rewrap',
+    'token-rewrap',
   ],
 }));
 
@@ -79,6 +79,7 @@ const { assertPoolIsolated, reapStrayTestFixtures, removeTestOwner } = await imp
 const { RESTORE_DRILL_TASK } = await import('@/services/maintenance');
 const drill = await import('@/services/restoreDrill');
 const spacesService = await import('@/services/spaces');
+const { generateSealedDataKey } = await import('@/services/userKeys');
 
 const adminId = `test-${randomUUID()}`;
 const ONE_GIB = 1024 ** 3;
@@ -112,7 +113,7 @@ beforeAll(async () => {
     email: `${adminId}@pinevault.test`,
     emailVerified: false,
   });
-  await db.insert(users).values({ id: adminId, role: 'admin', quotaBytes: ONE_GIB });
+  await db.insert(users).values({ id: adminId, role: 'admin', quotaBytes: ONE_GIB, dataKeySealed: generateSealedDataKey() });
   await spacesService.ensureStarterSpace(adminId);
 });
 

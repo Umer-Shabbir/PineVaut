@@ -44,12 +44,15 @@ maintenanceRouter.get('/', async (_req, res, next) => {
 
     res.json({
       ...status,
+      // File-chunk keys no longer rotate at all (decided with the user, 2026-08-01) — what can still be
+      // mid-rotation is the *master* key itself, which only ever touches two kinds of stored secret: a
+      // pooled Drive's OAuth tokens and a member's own sealed data key. Neither ever moves any file
+      // content, so this is cheap to report and cheap to finish.
       rotation: {
         activeKeyId: rotation.activeKeyId,
-        chunksOnActiveKey: rotation.chunksOnActiveKey,
-        chunksOnOldKeys: rotation.chunksOnOldKeys,
         accountsOnOldKeys: rotation.accountsOnOldKeys,
-        inProgress: rotation.chunksOnOldKeys > 0 || rotation.accountsOnOldKeys > 0,
+        userKeysOnOldKeys: rotation.userKeysOnOldKeys,
+        inProgress: rotation.accountsOnOldKeys > 0 || rotation.userKeysOnOldKeys > 0,
       },
       drill,
       // What a backup would contain right now, so the screen can say what is at stake in the row counts an

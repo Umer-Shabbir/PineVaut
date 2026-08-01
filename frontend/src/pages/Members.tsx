@@ -20,6 +20,7 @@ import { errorMessage } from '@/lib/errorMessage';
 import { formatBytes, formatRelativeTime, initials } from '@/lib/format';
 import * as membersApi from '@/api/members';
 import * as accountsApi from '@/api/accounts';
+import * as settingsApi from '@/api/settings';
 import type { PoolAccount } from '@/types/accounts';
 import type { HouseholdMember, MemberInvite } from '@/types/members';
 import type { UserRole } from '@/types/session';
@@ -71,6 +72,10 @@ export default function Members() {
   // Kept whole rather than reduced to a capacity figure on arrival: removing a member also has to know
   // whether any of these Drives is theirs, which blocks it (RemoveMemberDialog).
   const [accounts, setAccounts] = useState<PoolAccount[]>([]);
+  // `settings.memberNearQuotaPercent` — the household default QuotaBar falls back to for a member with
+  // no `softQuotaBytes` of their own. Falls back to the component's own built-in 85% if this can't be
+  // read, the same shape every other optional summary on the admin screens uses.
+  const [memberNearQuotaPercent, setMemberNearQuotaPercent] = useState<number | null>(null);
   const [loadState, setLoadState] = useState<'loading' | 'loaded' | 'error'>('loading');
   const [reloadToken, setReloadToken] = useState(0);
 
@@ -100,13 +105,19 @@ export default function Members() {
     let cancelled = false;
     async function load() {
       try {
-        const [memberRows, accountRows] = await Promise.all([
+        const [memberRows, accountRows, settingsRows] = await Promise.all([
           membersApi.listMembers(),
           accountsApi.listAccounts(),
+          // Deliberately not allowed to take the page down with it — this only sharpens a bar's colour,
+          // and QuotaBar's own default keeps it correct-if-plain when the setting can't be read.
+          settingsApi.listSettings().catch(() => []),
         ]);
         if (cancelled) return;
         setMembers(memberRows);
         setAccounts(accountRows);
+        setMemberNearQuotaPercent(
+          settingsRows.find((s) => s.key === 'memberNearQuotaPercent')?.value ?? null,
+        );
         setLoadState('loaded');
       } catch {
         if (!cancelled) setLoadState('error');
@@ -276,6 +287,7 @@ export default function Members() {
       breadcrumbItems={[{ id: null, label: 'Members' }]}
       onNavigateBreadcrumb={() => {}}
       onUploadClick={() => {}}
+      maintenanceMode={user.maintenanceMode}
     >
       <div className="pv-members">
         <PageHeader
@@ -325,15 +337,28 @@ export default function Members() {
                         </Link>
                       </td>
                       <td>
-                        {member.role === 'admin' ? (
-                          <StatusPill tone="info">Admin</StatusPill>
-                        ) : (
-                          <StatusPill tone="neutral">Member</StatusPill>
-                        )}
+                        {/* Role plus whatever is limiting them, because a roster whose only column is the
+                            role cannot answer the question an admin actually arrives with — "why can't they
+                            do that". Suspended and read-only are independent of each other and of the role,
+                            so all three can appear (Design.md §4.12). */}
+                        <div className="pv-member-table__pills">
+                          {member.role === 'admin' ? (
+                            <StatusPill tone="info">Admin</StatusPill>
+                          ) : (
+                            <StatusPill tone="neutral">Member</StatusPill>
+                          )}
+                          {member.suspendedAt !== null && <StatusPill tone="danger">Suspended</StatusPill>}
+                          {member.readOnlyAt !== null && <StatusPill tone="warning">Read-only</StatusPill>}
+                        </div>
                       </td>
                       <td>
                         <div className="pv-member-table__quota">
-                          <QuotaBar usedBytes={member.usedBytes} totalBytes={member.quotaBytes} />
+                          <QuotaBar
+                            usedBytes={member.usedBytes}
+                            totalBytes={member.quotaBytes}
+                            softQuotaBytes={member.softQuotaBytes}
+                            nearFullPercent={memberNearQuotaPercent ?? undefined}
+                          />
                         </div>
                       </td>
                       <td className="pv-member-table__muted">
@@ -386,11 +411,18 @@ export default function Members() {
                       ) : (
                         <StatusPill tone="neutral">Member</StatusPill>
                       )}
+                      {member.suspendedAt !== null && <StatusPill tone="danger">Suspended</StatusPill>}
+                      {member.readOnlyAt !== null && <StatusPill tone="warning">Read-only</StatusPill>}
                       <span className="pv-member-cards__active">
                         {member.lastActiveAt ? formatRelativeTime(member.lastActiveAt) : 'Never logged in yet'}
                       </span>
                     </div>
-                    <QuotaBar usedBytes={member.usedBytes} totalBytes={member.quotaBytes} />
+                    <QuotaBar
+                      usedBytes={member.usedBytes}
+                      totalBytes={member.quotaBytes}
+                      softQuotaBytes={member.softQuotaBytes}
+                      nearFullPercent={memberNearQuotaPercent ?? undefined}
+                    />
                   </li>
                 ))}
               </ul>

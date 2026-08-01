@@ -87,6 +87,8 @@ function toDto(account: Awaited<ReturnType<typeof accountsService.getAccount>>) 
     /** Null when this Drive follows the household headroom setting rather than carrying its own. */
     reserveBytes: account.reserveBytes,
     linkedAt: account.linkedAt.toISOString(),
+    /** Null when this Drive has no planned end of life (ARCHITECTURE.md §7 "Drive lifecycle"). */
+    eolAt: account.eolAt?.toISOString() ?? null,
     filesWithCopyHere: account.filesWithCopyHere,
     // What PineVault holds here, which is what Screen 12's "has to be rebuilt elsewhere" refers to.
     // Not `usedBytes` — that includes the owner's own Drive files (src/services/accounts.ts).
@@ -285,6 +287,37 @@ accountsRouter.patch('/:id/reserve', async (req, res, next) => {
         reserveBytes === null
           ? 'This Drive now follows the household headroom setting.'
           : `PineVault will leave ${reserveBytes} bytes free on this Drive.`,
+    });
+    res.json({ account: toDto(await accountsService.getAccount(id)) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * This Drive's planned end of life (ARCHITECTURE.md §7 "Drive lifecycle").
+ *
+ * `null` in the body clears it, the same "a real value, not an omission" shape `reserveSchema` above
+ * already uses for "follow the household setting" — here it means "no schedule" rather than "follow
+ * anything". Nothing about placement or access changes when this is set; it only tells the scheduled
+ * `eol-lifecycle` task when to start the evacuation `DELETE /:id` already runs on demand.
+ */
+const eolSchema = z.object({ eolAt: z.iso.datetime().nullable() });
+
+accountsRouter.patch('/:id/eol', async (req, res, next) => {
+  try {
+    const { id } = idParamSchema.parse(req.params);
+    const { eolAt } = eolSchema.parse(req.body);
+    const account = await accountsService.getAccount(id);
+    const parsed = eolAt === null ? null : new Date(eolAt);
+    await accountsService.setAccountEol(id, parsed);
+    await recordAdminAction(req.authUser!, {
+      action: 'drive.eol-changed',
+      subject: account.googleEmail,
+      detail:
+        parsed === null
+          ? 'This Drive no longer has a planned end of life.'
+          : `PineVault will start emptying this Drive ahead of ${parsed.toISOString().slice(0, 10)}.`,
     });
     res.json({ account: toDto(await accountsService.getAccount(id)) });
   } catch (err) {

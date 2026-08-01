@@ -3,6 +3,7 @@ import { Navigate, Outlet, Route, Routes } from 'react-router';
 import Login from '@/pages/Login';
 import Signup from '@/pages/Signup';
 import SetPassword from '@/pages/SetPassword';
+import Suspended from '@/pages/Suspended';
 import AcceptInvite from '@/pages/AcceptInvite';
 import Files from '@/pages/Files';
 import Search from '@/pages/Search';
@@ -15,13 +16,15 @@ import Members from '@/pages/Members';
 import MemberDetail from '@/pages/MemberDetail';
 import Accounts from '@/pages/Accounts';
 import AddAccount from '@/pages/AddAccount';
+import Activity from '@/pages/Activity';
 import Forbidden from '@/pages/Forbidden';
 import NotFound from '@/pages/NotFound';
 import ServerError from '@/pages/ServerError';
 import ComponentSheet from '@/pages/ComponentSheet';
 import { useCurrentUser } from '@/lib/useCurrentUser';
-import { loadPreferences } from '@/lib/preferences';
+import { loadPreferences, usePreferences } from '@/lib/preferences';
 import { useAuthOutletContext } from '@/lib/authContext';
+import { UploadProvider } from '@/lib/uploadContext';
 
 /**
  * Golden rule §2 #4 applied to routing: no page below this renders without a real session.
@@ -58,10 +61,32 @@ function RequireAuth() {
     void loadPreferences(userId);
   }, [userId]);
 
+  // DESIGN.md §4.10's two upload notifications, read here for the provider below — see its own header
+  // for why the tray and activity panel live above the routed pages rather than inside Files.tsx.
+  const preferences = usePreferences();
+
   if (loading) return null;
   if (!user) return <Navigate to="/login" replace />;
+  /**
+   * Screens.md Screen 15's fourth state, and it is checked **before** the password gate for the same reason
+   * the server checks it in that order (ARCHITECTURE.md §5 "Suspending a member"): a suspended member who
+   * also has `mustChangePassword` set should be told they are suspended, not sent to Screen 3 to fix a
+   * password that will not help.
+   *
+   * Rendered instead of the route rather than redirected to one, exactly as Screen 3 is — a `/suspended`
+   * path would be a URL the member could leave, and there is nothing for them anywhere else.
+   */
+  if (user.suspended) return <Suspended />;
   if (user.mustChangePassword) return <SetPassword displayName={user.displayName} onDone={refresh} />;
-  return <Outlet context={{ user, refreshUser: refresh }} />;
+  return (
+    <UploadProvider
+      userId={user.id}
+      notifyUploadFinished={preferences.notifyUploadFinished}
+      notifyUploadFailed={preferences.notifyUploadFailed}
+    >
+      <Outlet context={{ user, refreshUser: refresh }} />
+    </UploadProvider>
+  );
 }
 
 /** DESIGN.md §2: admin-only surfaces (Overview, Members, Accounts) — a member is bounced to Forbidden. */
@@ -105,6 +130,10 @@ export default function App() {
           {/* Renamed from /health on 2026-07-28 with the screen itself: the docs always called
               this the admin overview, and the URL now agrees with the nav label. */}
           <Route path="/overview" element={<Overview />} />
+          {/* What the vault has been doing: the queue, the admins' own actions, storage over time
+              (DESIGN.md §4.12). Admin-only, and it is the one screen that can *act* on a failed pool job —
+              before it existed, a failed evacuation had no interface anywhere. */}
+          <Route path="/activity" element={<Activity />} />
           {/* Household-wide policy, so admin-only for the same reason /accounts is (DESIGN.md §2). */}
           <Route path="/settings" element={<Settings />} />
         </Route>

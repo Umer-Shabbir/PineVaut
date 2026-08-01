@@ -29,7 +29,11 @@ interface UploadTrayProps {
 function batchSummary(items: UploadItem[]) {
   // Neither a refusal nor an unanswered question is a transfer in progress, so neither belongs in
   // "3 of 5 files · 200 MB remaining" — the count would never reach its total.
-  const active = items.filter((i) => i.status !== 'refused' && i.status !== 'name-taken');
+  // Neither a refusal nor an unanswered question counts toward "3 of 5 files" — the count would never reach
+  // its total (Screens.md Screen 6).
+  const active = items.filter(
+    (i) => i.status !== 'refused' && i.status !== 'name-taken' && i.status !== 'too-large',
+  );
   const doneCount = active.filter((i) => i.status === 'finished').length;
   const remainingBytes = active.reduce((sum, item) => {
     if (item.status === 'finished' || item.status === 'failed') return sum;
@@ -133,9 +137,27 @@ function TrayRow({
           <span className="pv-tray-row__size">{formatBytes(item.sizeBytes)}</span>
         </div>
         <p className="pv-tray-row__refused-text">
-          This file needs {formatBytes(item.requiredBytes ?? item.sizeBytes)} and {formatBytes(item.remainingBytes ?? 0)}{' '}
-          remains {item.quotaScope === 'space' ? 'in this space' : 'in your allowance'}.
-          {item.quotaScope === 'space' && ' Raise the amount set aside for it, or pick another space.'}
+          This file couldn't be stored right now.
+          {item.quotaScope === 'space' && ' Try another space, or try again shortly.'}
+        </p>
+      </li>
+    );
+  }
+
+  /**
+   * Larger than this account's biggest single upload (Design.md §4.12). Shares the refused row's styling and
+   * deliberately **not** its sentence: this one never mentions a size ceiling, because freeing space would
+   * not help and implying otherwise would send the member deleting files for nothing.
+   */
+  if (item.status === 'too-large') {
+    return (
+      <li className="pv-tray-row pv-tray-row--refused">
+        <div className="pv-tray-row__top">
+          <span className="pv-tray-row__name">{item.name}</span>
+          <span className="pv-tray-row__size">{formatBytes(item.sizeBytes)}</span>
+        </div>
+        <p className="pv-tray-row__refused-text">
+          This file couldn't be stored right now. Ask an admin if this keeps happening.
         </p>
       </li>
     );

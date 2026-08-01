@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router';
 import { AppShell } from '@/components/AppShell';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
+import { DriveEolDialog } from '@/components/DriveEolDialog';
 import { DriveHeadroomDialog } from '@/components/DriveHeadroomDialog';
 import { EmptyState } from '@/components/EmptyState';
 import { PageHeader } from '@/components/PageHeader';
@@ -10,6 +11,7 @@ import { PoolAccountCard } from '@/components/PoolAccountCard';
 import { RemoveAccountDialog } from '@/components/RemoveAccountDialog';
 import { RenewPermissionDialog } from '@/components/RenewPermissionDialog';
 import { SectionLabel } from '@/components/SectionLabel';
+import { SkeletonBlock } from '@/components/Skeleton';
 import { ToastStack } from '@/components/Toast';
 import { formatBytes } from '@/lib/format';
 import { useToasts } from '@/lib/useToasts';
@@ -43,6 +45,24 @@ function AlertEmptyIcon() {
       <path d="M20 17v8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
       <circle cx="20" cy="29" r="1.2" fill="currentColor" />
     </svg>
+  );
+}
+
+/** DESIGN.md §6.5: loading is a skeleton, never a blank page. Shaped like `PoolAccountCard` so the
+    layout doesn't jump when the real cards land. */
+function AccountCardSkeleton() {
+  return (
+    <Card>
+      <div className="pv-account-card__header">
+        <div className="pv-account-card__identity">
+          <SkeletonBlock width="180px" height="16px" />
+          <SkeletonBlock width="100px" height="12px" className="pv-accounts__skeleton-gap" />
+        </div>
+        <SkeletonBlock width="90px" height="22px" radius="var(--radius-full)" />
+      </div>
+      <SkeletonBlock height="8px" radius="var(--radius-full)" />
+      <SkeletonBlock width="140px" height="11px" />
+    </Card>
   );
 }
 
@@ -91,6 +111,9 @@ export default function Accounts() {
   const [headroomTarget, setHeadroomTarget] = useState<PoolAccount | null>(null);
   const [headroomSubmitting, setHeadroomSubmitting] = useState(false);
   const [headroomError, setHeadroomError] = useState<string | null>(null);
+  const [eolTarget, setEolTarget] = useState<PoolAccount | null>(null);
+  const [eolSubmitting, setEolSubmitting] = useState(false);
+  const [eolError, setEolError] = useState<string | null>(null);
   const [rebalancing, setRebalancing] = useState(false);
   const [dialogSubmitting, setDialogSubmitting] = useState(false);
   const [dialogError, setDialogError] = useState<string | null>(null);
@@ -276,6 +299,31 @@ export default function Accounts() {
     }
   }
 
+  function openEol(account: PoolAccount) {
+    setEolError(null);
+    setEolTarget(account);
+  }
+
+  async function handleSaveEol(eolAt: string | null) {
+    if (!eolTarget) return;
+    setEolSubmitting(true);
+    setEolError(null);
+    try {
+      await accountsApi.setAccountEol(eolTarget.id, eolAt);
+      showToast(
+        eolAt === null
+          ? `${eolTarget.googleEmail} no longer has an end-of-life date.`
+          : `${eolTarget.googleEmail} is planned to leave the pool by ${new Date(eolAt).toLocaleDateString()}.`,
+      );
+      setEolTarget(null);
+      reload();
+    } catch (err) {
+      setEolError(errorMessage(err));
+    } finally {
+      setEolSubmitting(false);
+    }
+  }
+
   /**
    * Evens out how full the Drives are. Refused when the pool has fewer than two writable Drives or is
    * already inside its tolerance, and both refusals are worth showing rather than hiding the button: an
@@ -309,6 +357,7 @@ export default function Accounts() {
       breadcrumbItems={[{ id: null, label: 'Accounts' }]}
       onNavigateBreadcrumb={() => {}}
       onUploadClick={() => {}}
+      maintenanceMode={user.maintenanceMode}
     >
       <div className="pv-accounts">
         <PageHeader
@@ -375,6 +424,13 @@ export default function Accounts() {
           </Card>
         )}
 
+        {loadState === 'loading' && (
+          <div className="pv-accounts__list">
+            <AccountCardSkeleton />
+            <AccountCardSkeleton />
+          </div>
+        )}
+
         {loadState === 'loaded' && accounts.length === 0 && (
           <Card>
             <EmptyState
@@ -399,6 +455,7 @@ export default function Accounts() {
                 onPause={handlePause}
                 onResume={handleResume}
                 onEditHeadroom={openHeadroom}
+                onEditEol={openEol}
                 householdReserveBytes={poolReport?.headroom.householdReserveBytes}
               />
             ))}
@@ -427,6 +484,19 @@ export default function Accounts() {
           if (headroomSubmitting) return;
           setHeadroomTarget(null);
           setHeadroomError(null);
+        }}
+      />
+
+      <DriveEolDialog
+        open={!!eolTarget}
+        account={eolTarget}
+        submitting={eolSubmitting}
+        serverError={eolError}
+        onSubmit={handleSaveEol}
+        onCancel={() => {
+          if (eolSubmitting) return;
+          setEolTarget(null);
+          setEolError(null);
         }}
       />
 

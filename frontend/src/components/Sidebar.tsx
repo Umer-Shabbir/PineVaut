@@ -25,8 +25,6 @@ interface SidebarProps {
   role: UserRole;
   displayName: string;
   email: string;
-  usedBytes: number;
-  quotaBytes: number;
   spaces?: SidebarSpacesProps;
   theme: ResolvedTheme;
   onToggleTheme: () => void;
@@ -65,6 +63,20 @@ const FilesIcon = () => (
       d="M2.5 5.2c0-.66.54-1.2 1.2-1.2h3.1l1.3 1.5h6.2c.66 0 1.2.54 1.2 1.2v6.1c0 .66-.54 1.2-1.2 1.2H3.7c-.66 0-1.2-.54-1.2-1.2V5.2Z"
       stroke="currentColor"
       strokeWidth="1.3"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
+/* A pulse rather than a list or a clock: this is the screen for "what has been happening", and both of the
+   obvious alternatives are taken — the clock is Recent and a list would read as another file view. */
+const ActivityIcon = () => (
+  <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+    <path
+      d="M2.2 9.6h3l1.7-4.4 2.6 8 2-5.2 1.2 1.6h3.1"
+      stroke="currentColor"
+      strokeWidth="1.3"
+      strokeLinecap="round"
       strokeLinejoin="round"
     />
   </svg>
@@ -149,8 +161,6 @@ export function Sidebar({
   role,
   displayName,
   email,
-  usedBytes,
-  quotaBytes,
   spaces,
   theme,
   onToggleTheme,
@@ -188,6 +198,14 @@ export function Sidebar({
               <span>Accounts</span>
             </NavLink>
 
+            {/* After the two things an admin *manages* and before the policy they occasionally adjust: this
+                is where they come to find out what happened, which is a step you take after looking at the
+                pool and before changing how it behaves (DESIGN.md §4.12). */}
+            <NavLink to="/activity" onClick={onNavigate} className={navClass}>
+              <ActivityIcon />
+              <span>Activity</span>
+            </NavLink>
+
             {/* Last of the admin entries: household-wide policy is the thing you visit occasionally,
                 not the thing you work down every day. */}
             <NavLink to="/settings" onClick={onNavigate} className={navClass}>
@@ -207,7 +225,6 @@ export function Sidebar({
             <SpaceSwitcher
               spaces={spaces.spaces}
               activeSpaceId={spaces.activeSpaceId}
-              quotaBytes={quotaBytes}
               onSelect={(id) => {
                 spaces.onSelectSpace(id);
                 onNavigate?.();
@@ -262,8 +279,6 @@ export function Sidebar({
           displayName={displayName}
           email={email}
           role={role}
-          usedBytes={usedBytes}
-          quotaBytes={quotaBytes}
           theme={theme}
           onToggleTheme={onToggleTheme}
           onLogOut={onLogOut}

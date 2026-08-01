@@ -5,8 +5,6 @@ import './SpaceSwitcher.css';
 interface SpaceSwitcherProps {
   spaces: Space[];
   activeSpaceId: string | null;
-  /** The member's whole allowance — what an uncapped space is measured against. */
-  quotaBytes: number;
   onSelect: (spaceId: string) => void;
   onCreate: () => void;
   onEdit: (space: Space) => void;
@@ -55,7 +53,6 @@ function PlusIcon() {
 export function SpaceSwitcher({
   spaces,
   activeSpaceId,
-  quotaBytes,
   onSelect,
   onCreate,
   onEdit,
@@ -73,9 +70,6 @@ export function SpaceSwitcher({
       <ul className="pv-spaces__list">
         {spaces.map((space) => {
           const isActive = space.id === activeSpaceId;
-          const capped = space.allowanceBytes !== null;
-          const ratio = capped && space.allowanceBytes! > 0 ? space.usedBytes / space.allowanceBytes! : 0;
-          const tone = ratio >= 1 ? 'danger' : ratio >= 0.85 ? 'warning' : 'accent';
 
           return (
             <li key={space.id} className={`pv-spaces__item${isActive ? ' pv-spaces__item--active' : ''}`}>
@@ -86,26 +80,7 @@ export function SpaceSwitcher({
                 aria-current={isActive ? 'true' : undefined}
               >
                 <span className="pv-spaces__name">{space.name}</span>
-                <span className="pv-spaces__usage">
-                  {capped
-                    ? `${formatBytes(space.usedBytes)} of ${formatBytes(space.allowanceBytes!)}`
-                    : `${formatBytes(space.usedBytes)} · no limit set`}
-                </span>
-                {capped && (
-                  <span
-                    className="pv-spaces__track"
-                    role="progressbar"
-                    aria-valuenow={Math.round(Math.min(ratio, 1) * 100)}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-label={`${space.name} space used`}
-                  >
-                    <span
-                      className={`pv-spaces__fill pv-spaces__fill--${tone}`}
-                      style={{ width: `${Math.min(ratio, 1) * 100}%` }}
-                    />
-                  </span>
-                )}
+                <span className="pv-spaces__usage">{formatBytes(space.usedBytes)} · no limit set</span>
               </button>
 
               <div className="pv-spaces__actions">
@@ -136,8 +111,7 @@ export function SpaceSwitcher({
 
       {spaces.length === 1 && spaces[0].allowanceBytes === null && (
         <p className="pv-spaces__hint">
-          Everything lives in one space. Add another to keep {formatBytes(quotaBytes)} of allowance divided the
-          way you want it.
+          Everything lives in one space. Add another to keep things divided the way you want them.
         </p>
       )}
     </div>

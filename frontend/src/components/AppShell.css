@@ -32,6 +32,10 @@
   margin-inline: auto;
 }
 
+.pv-shell__maintenance-banner {
+  margin-bottom: var(--space-4);
+}
+
 .pv-fab {
   display: none;
 }

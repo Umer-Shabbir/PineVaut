@@ -31,6 +31,7 @@ export type AdminAuditAction =
   | 'drive.paused'
   | 'drive.resumed'
   | 'drive.headroom-changed'
+  | 'drive.eol-changed'
   | 'pool.rebalance-started'
   // The roster
   | 'member.created'

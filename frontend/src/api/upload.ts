@@ -30,6 +30,9 @@ export interface UploadRefusal {
    */
   existingNodeId?: string;
   existingIsFile?: boolean;
+  /** On `UPLOAD_TOO_LARGE`: the per-file ceiling this member's account carries (DESIGN.md §4.12). */
+  sizeBytes?: number;
+  limitBytes?: number;
 }
 
 /**
@@ -102,6 +105,8 @@ function readRefusal(error: Error | tus.DetailedError): UploadRefusal {
           scope: envelope.scope === 'space' || envelope.scope === 'account' ? envelope.scope : undefined,
           existingNodeId: typeof envelope.existingNodeId === 'string' ? envelope.existingNodeId : undefined,
           existingIsFile: typeof envelope.existingIsFile === 'boolean' ? envelope.existingIsFile : undefined,
+          sizeBytes: typeof envelope.sizeBytes === 'number' ? envelope.sizeBytes : undefined,
+          limitBytes: typeof envelope.limitBytes === 'number' ? envelope.limitBytes : undefined,
         };
       }
     } catch {

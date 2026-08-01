@@ -129,6 +129,15 @@
   gap: var(--space-2);
 }
 
+/* The two handover actions, below the access controls. Wraps rather than shrinking the labels — both verbs
+   have to stay readable, since one of them is the step before an irreversible removal. */
+.pv-member-detail__access-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
 .pv-member-detail__fact {
   display: flex;
   align-items: baseline;

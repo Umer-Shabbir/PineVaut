@@ -50,7 +50,7 @@ vi.mock('@/jobs/queue', () => ({
     'trash-purge',
     'metadata-backup',
     'integrity-scan',
-    'key-rewrap',
+    'token-rewrap',
   ],
 }));
 
@@ -62,6 +62,7 @@ const { assertPoolIsolated, reapStrayTestFixtures, removeTestOwner } = await imp
 const integrity = await import('@/services/integrity');
 const spacesService = await import('@/services/spaces');
 const storage = await import('@/services/storage');
+const { dataKeyFor, generateSealedDataKey } = await import('@/services/userKeys');
 
 const ownerId = `test-${randomUUID()}`;
 const PLAINTEXT_BYTES = 2048;
@@ -71,6 +72,7 @@ const ONE_GIB = 1024 ** 3;
 let spaceId = '';
 let accountA = '';
 let accountB = '';
+let ownerKey: Buffer;
 
 async function addAccount(status: 'active' | 'revoked' | 'error' = 'active'): Promise<string> {
   const [row] = await db
@@ -142,7 +144,7 @@ async function addSealedFile(
   // The chunk id is minted first because it is an *input* to the encryption (the HKDF salt), exactly as
   // src/jobs/uploadProcessor.ts does it.
   const chunkId = randomUUID();
-  const sealed = sealChunk(chunkId, Buffer.alloc(PLAINTEXT_BYTES, 7));
+  const sealed = sealChunk(ownerKey, chunkId, Buffer.alloc(PLAINTEXT_BYTES, 7));
 
   await db.insert(chunks).values({
     id: chunkId,
@@ -151,7 +153,6 @@ async function addSealedFile(
     sizeBytes: sealed.sizeBytes,
     nonce: sealed.nonce,
     checksum: sealed.checksum,
-    keyId: sealed.keyId,
   });
 
   const remotePaths: Record<string, string> = {};
@@ -176,10 +177,11 @@ beforeAll(async () => {
     email: `${ownerId}@pinevault.test`,
     emailVerified: false,
   });
-  await db.insert(users).values({ id: ownerId, role: 'member', quotaBytes: ONE_GIB });
+  await db.insert(users).values({ id: ownerId, role: 'member', quotaBytes: ONE_GIB, dataKeySealed: generateSealedDataKey() });
   spaceId = (await spacesService.ensureStarterSpace(ownerId)).id;
   accountA = await addAccount();
   accountB = await addAccount();
+  ownerKey = await dataKeyFor(ownerId);
 });
 
 afterAll(async () => {

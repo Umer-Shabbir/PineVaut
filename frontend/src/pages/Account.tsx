@@ -215,6 +215,7 @@ export default function Account() {
       breadcrumbItems={[{ id: null, label: 'Your account' }]}
       onNavigateBreadcrumb={() => {}}
       onUploadClick={() => {}}
+      maintenanceMode={user.maintenanceMode}
     >
       <PageHeader title="Your account" description="Your name, your password, and where you're signed in." />
 

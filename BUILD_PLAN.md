@@ -959,6 +959,13 @@ each of which is a *shape* problem rather than a feature gap, and all three are 
       unreadable at any point during a rotation. The cheap optimisation — a wrapped per-chunk key stored
       beside the data — is refused, because it would give up the property §6 claims.
 
+      *Superseded 2026-08-01.* `chunks.key_id` and `key-rewrap` (the chunk-side half of this) were removed
+      entirely: each member now gets their own data key at signup, used for the rest of their time in the
+      household with no rotation at all (`ARCHITECTURE.md` §6 "Per-user data keys", decided with the user).
+      What's described above as "a keyring" still exists and still rotates — but only for a pooled Drive's
+      token and a member's own sealed data key, renamed `token-rewrap`. The paragraph is left as written for
+      the history; see `ARCHITECTURE.md` §6 for the current design.
+
       **And the single point of failure is now stated.** §6 gains "The database is the other half of the
       key": the IV and HKDF salt live in `chunks`, so losing Neon loses every file *even with the key
       backed up*. The docs implied it everywhere and said it nowhere.
@@ -1062,6 +1069,12 @@ missing from the three.
       touched here, which also means **no new encryption design needed your sign-off** (`AGENTS.md` §10) —
       the one new sealing layer in this pass is the backup envelope above, and its trade is the question
       you were asked before it was built.
+
+      *Superseded 2026-08-01*: `chunks.key_id` and the chunk-side half of `key-rewrap` were removed when
+      file encryption moved to one data key per member, generated once at signup and never rotated
+      (`ARCHITECTURE.md` §6 "Per-user data keys"). The keyring described here still rotates the two secrets
+      it now protects — a pooled Drive's token and a member's own sealed data key — under the renamed
+      `token-rewrap` task.
 
 - [x] **Per-Drive reserve headroom.** `settings.driveReserveBytes`, absolute bytes rather than a percentage
       because a percentage of a 15 GiB Drive and of a 2 TiB Drive mean wildly different things and what an

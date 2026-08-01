@@ -8,8 +8,9 @@
 // the route forgets to ask it. So this mounts the real router behind the real session middleware and the
 // real error handler, on an ephemeral port, and closes it again in `afterAll` (golden rule §2 #2).
 //
-// The Drive client is mocked — the bytes are sealed for real with the real master key, and the mock
-// stands in only for the round trip to Google (AGENTS.md §11).
+// The Drive client is mocked — the bytes are sealed for real, under the file owner's own real data key
+// (ARCHITECTURE.md §6 "Per-user data keys"), and the mock stands in only for the round trip to Google
+// (AGENTS.md §11).
 import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
@@ -45,7 +46,7 @@ vi.mock('@/jobs/queue', () => ({
     'trash-purge',
     'metadata-backup',
     'integrity-scan',
-    'key-rewrap',
+    'token-rewrap',
   ],
 }));
 
@@ -57,6 +58,7 @@ const { sealSecret } = await import('@/lib/crypto');
 const { errorHandler } = await import('@/lib/errors');
 const { downloadRouter } = await import('@/routes/download');
 const { removeTestOwner } = await import('@/lib/testFixtures');
+const { dataKeyFor } = await import('@/services/userKeys');
 
 const PASSWORD = 'a-password-for-the-download-test-1';
 /** Two chunks, so reassembly order is exercised rather than assumed. */
@@ -108,11 +110,13 @@ async function addNode(
   return row.id;
 }
 
-/** Seals the two chunks for real and records where their (single) copies live. */
-async function storeContent(nodeId: string): Promise<void> {
+/** Seals the two chunks for real, under the file's real owner's own data key, and records where their
+ * (single) copies live. */
+async function storeContent(nodeId: string, ownerUserId: string): Promise<void> {
+  const userKey = await dataKeyFor(ownerUserId);
   for (const [index, plaintext] of PLAINTEXT.entries()) {
     const chunkId = randomUUID();
-    const sealed = sealChunk(chunkId, plaintext);
+    const sealed = sealChunk(userKey, chunkId, plaintext);
     const remotePath = `drive-file-${chunkId}`;
     blobsByPath.set(remotePath, sealed.blob);
 
@@ -159,7 +163,7 @@ beforeAll(async () => {
   accountId = account.id;
 
   fileNodeId = await addNode(ownerId);
-  await storeContent(fileNodeId);
+  await storeContent(fileNodeId, ownerId);
   folderNodeId = await addNode(ownerId, { type: 'folder' });
   pendingNodeId = await addNode(ownerId, { state: 'pending' });
 

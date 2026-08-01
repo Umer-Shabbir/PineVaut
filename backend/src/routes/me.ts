@@ -80,6 +80,23 @@ meRouter.get('/', async (req, res, next) => {
          * of what the client believes.
          */
         previewMaxBytes: await getSetting('previewMaxBytes'),
+        /**
+         * **The household default for where a member's allowance bar turns amber**
+         * (`settings.memberNearQuotaPercent`, DESIGN.md §4.12), sent for the same reason
+         * `previewMaxBytes` above is: the browser draws the bar's colour, so a constant compiled into
+         * the bundle would go stale the moment an admin moved the setting. Superseded by `softQuotaBytes`
+         * above when that is set — a member's own threshold is more specific than the household one, and
+         * `UserMenu.tsx` / `QuotaBar.tsx` both already give the per-member figure precedence.
+         */
+        memberNearQuotaPercent: await getSetting('memberNearQuotaPercent'),
+        /**
+         * **Whole-app maintenance mode** (`settings.maintenanceMode`) — told to every member, admin
+         * included, for the same reason `suspended` above is: it is the reason upload/copy/delete are
+         * about to be refused, and a member who cannot be told why gets a blank-feeling app rather than
+         * an explanation (DESIGN.md §6.5). The server enforces the refusal regardless of what this says;
+         * the value here only lets the app show a banner and disable the affected buttons up front.
+         */
+        maintenanceMode: (await getSetting('maintenanceMode')) === 1,
       },
     });
   } catch (err) {

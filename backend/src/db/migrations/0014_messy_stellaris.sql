@@ -1,0 +1,3 @@
+ALTER TABLE "nodes" ADD COLUMN "pending_rekey_from_user_id" text;--> statement-breakpoint
+ALTER TABLE "nodes" ADD CONSTRAINT "nodes_pending_rekey_from_user_id_users_id_fk" FOREIGN KEY ("pending_rekey_from_user_id") REFERENCES "public"."users"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
+CREATE INDEX "nodes_pending_rekey_idx" ON "nodes" USING btree ("pending_rekey_from_user_id") WHERE "nodes"."pending_rekey_from_user_id" is not null;

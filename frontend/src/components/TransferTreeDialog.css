@@ -1,0 +1,42 @@
+.pv-transfer__summary {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: var(--leading-body);
+  color: var(--text-secondary);
+}
+
+.pv-transfer__consequence {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: var(--leading-body);
+  color: var(--text);
+}
+
+.pv-transfer__renamed {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.pv-transfer__renamed-label {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: var(--leading-body);
+  color: var(--text-secondary);
+}
+
+/* Space names, so the old and new are readable side by side. Not a bare list — the arrow is the point. */
+.pv-transfer__renamed-list {
+  margin: 0;
+  padding: var(--space-3);
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}

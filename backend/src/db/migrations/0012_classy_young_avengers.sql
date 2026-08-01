@@ -1,0 +1,1 @@
+ALTER TABLE "google_accounts" ADD COLUMN "eol_at" timestamp with time zone;

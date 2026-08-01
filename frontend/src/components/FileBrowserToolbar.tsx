@@ -10,6 +10,8 @@ interface FileBrowserToolbarProps {
   onNewFolder: () => void;
   /** Opens the directory picker (DESIGN.md §4.7). Dropping a folder works too, but not everyone drags. */
   onUploadFolder: () => void;
+  /** False for a read-only member — "Upload a folder" goes, "New folder" stays (Design.md §4.12). */
+  canUpload?: boolean;
   /** Everything the member has, across spaces — the browser's filter only ever sees one folder. */
   onSearchEverywhere: () => void;
   sortField: SortField;
@@ -45,6 +47,7 @@ export function FileBrowserToolbar({
   onFilterChange,
   onNewFolder,
   onUploadFolder,
+  canUpload = true,
   onSearchEverywhere,
   sortField,
   sortDirection,
@@ -90,9 +93,13 @@ export function FileBrowserToolbar({
         <Button variant="secondary" size="sm" onClick={onNewFolder}>
           New folder
         </Button>
-        <Button variant="secondary" size="sm" onClick={onUploadFolder}>
-          Upload a folder
-        </Button>
+        {/* Goes for a read-only member, where "New folder" beside it stays: a folder creates no bytes, so it
+            is on the permitted side of the line read-only draws (Design.md §4.12). */}
+        {canUpload && (
+          <Button variant="secondary" size="sm" onClick={onUploadFolder}>
+            Upload a folder
+          </Button>
+        )}
       </div>
 
       <div className="pv-toolbar__right">

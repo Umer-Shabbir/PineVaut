@@ -28,6 +28,8 @@ const RIN: CurrentUser = {
   maxUploadBytes: null,
   softQuotaBytes: null,
   previewMaxBytes: 25 * 1024 * 1024,
+  memberNearQuotaPercent: 85,
+  maintenanceMode: false,
 };
 
 const ADA: CurrentUser = { ...RIN, id: 'user-ada', displayName: 'Ada', role: 'admin' };

@@ -34,7 +34,7 @@ vi.mock('@/jobs/queue', () => ({
     'trash-purge',
     'metadata-backup',
     'integrity-scan',
-    'key-rewrap',
+    'token-rewrap',
   ],
 }));
 

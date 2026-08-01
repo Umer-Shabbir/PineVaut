@@ -8,6 +8,7 @@ import { EmptyState } from '@/components/EmptyState';
 import { Input } from '@/components/Input';
 import { PageHeader } from '@/components/PageHeader';
 import { Select } from '@/components/Select';
+import { SkeletonBlock } from '@/components/Skeleton';
 import { StatusPill } from '@/components/StatusPill';
 import { ToastStack } from '@/components/Toast';
 import { useAuthOutletContext } from '@/lib/authContext';
@@ -31,7 +32,7 @@ const GROUPS: { id: SettingGroup; title: string; description: string }[] = [
     id: 'redundancy',
     title: 'Redundancy',
     description:
-      'How many Drives have to be holding a file before it counts as safely stored. This is the promise the whole pool is built on — the one setting here worth thinking twice about.',
+      'How many Drives have to be holding a file before it counts as safely stored — the promise the whole pool is built on, and the one setting here worth thinking twice about — plus when the Overview should warn you that a Drive or a file is heading toward trouble.',
   },
   {
     id: 'uploads',
@@ -40,9 +41,9 @@ const GROUPS: { id: SettingGroup; title: string; description: string }[] = [
   },
   {
     id: 'members',
-    title: 'New members',
+    title: 'Members',
     description:
-      'What someone who signs themselves up starts with. Changing this never affects anyone who already has an account.',
+      'Whether someone can sign themselves up, what they start with if they do, and where a member is warned as their own allowance fills. None of this affects anyone who already has an account.',
   },
   {
     id: 'security',
@@ -60,11 +61,12 @@ const GROUPS: { id: SettingGroup; title: string; description: string }[] = [
 const TASK_LABELS: Record<MaintenanceTask, string> = {
   'rebuild-scan': 'Rebuild missing copies',
   'token-check': 'Check Drive permissions',
+  'eol-lifecycle': 'Empty Drives nearing end of life',
   'reservation-sweep': 'Clear abandoned uploads',
   'trash-purge': 'Empty expired trash',
   'metadata-backup': 'Prepare the recovery file',
   'integrity-scan': 'Verify stored copies',
-  'key-rewrap': 'Re-key stored files',
+  'token-rewrap': 'Re-key stored credentials',
 };
 
 function AlertEmptyIcon() {
@@ -74,6 +76,35 @@ function AlertEmptyIcon() {
       <path d="M20 17v8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
       <circle cx="20" cy="29" r="1.2" fill="currentColor" />
     </svg>
+  );
+}
+
+/** DESIGN.md §6.5: loading is a skeleton, never a blank page. Shaped like `SettingField` so the
+    layout doesn't jump when the real fields land. */
+function SettingFieldSkeleton() {
+  return (
+    <div className="pv-setting">
+      <div className="pv-setting__head">
+        <SkeletonBlock width="160px" height="13px" />
+      </div>
+      <SkeletonBlock width="70%" height="12px" />
+      <div className="pv-setting__controls">
+        <SkeletonBlock width="120px" height="36px" radius="var(--radius-control)" />
+        <SkeletonBlock width="72px" height="36px" radius="var(--radius-control)" />
+      </div>
+    </div>
+  );
+}
+
+function SettingsCardSkeleton() {
+  return (
+    <Card>
+      <SkeletonBlock width="50%" height="12px" />
+      <div className="pv-settings__fields">
+        <SettingFieldSkeleton />
+        <SettingFieldSkeleton />
+      </div>
+    </Card>
   );
 }
 
@@ -305,6 +336,7 @@ export default function Settings() {
     breadcrumbItems: [{ id: null, label: 'Settings' }],
     onNavigateBreadcrumb: () => {},
     onUploadClick: () => {},
+    maintenanceMode: user.maintenanceMode,
   };
 
   if (loadState === 'error') {
@@ -325,6 +357,21 @@ export default function Settings() {
             }}
           />
         </Card>
+      </AppShell>
+    );
+  }
+
+  if (loadState === 'loading') {
+    return (
+      <AppShell {...shellProps}>
+        <div className="pv-settings">
+          <PageHeader
+            title="Settings"
+            description="Household-wide policy. Every change here applies to everyone, and takes effect without a restart."
+          />
+          <SettingsCardSkeleton />
+          <SettingsCardSkeleton />
+        </div>
       </AppShell>
     );
   }
@@ -462,13 +509,19 @@ function MaintenanceCard({
       {status.rotation.inProgress && (
         <div className="pv-settings__banner">
           <AttentionBanner tone="info">
-            Re-keying is in progress: {status.rotation.chunksOnOldKeys.toLocaleString()} pieces still to move
-            onto key <code>{status.rotation.activeKeyId}</code>
-            {status.rotation.accountsOnOldKeys > 0
-              ? `, and ${status.rotation.accountsOnOldKeys} Drive credential${status.rotation.accountsOnOldKeys === 1 ? '' : 's'}`
-              : ''}
-            . Nothing is unreadable while this runs. Keep the previous key in the server settings until it
-            reaches zero.
+            Re-keying is in progress, moving stored credentials onto key <code>{status.rotation.activeKeyId}</code>:{' '}
+            {[
+              status.rotation.accountsOnOldKeys > 0
+                ? `${status.rotation.accountsOnOldKeys} Drive credential${status.rotation.accountsOnOldKeys === 1 ? '' : 's'}`
+                : null,
+              status.rotation.userKeysOnOldKeys > 0
+                ? `${status.rotation.userKeysOnOldKeys} member data key${status.rotation.userKeysOnOldKeys === 1 ? '' : 's'}`
+                : null,
+            ]
+              .filter(Boolean)
+              .join(' and ')}
+            . Nothing is unreadable while this runs — no file content is touched, only how these two secrets
+            are sealed. Keep the previous key in the server settings until it reaches zero.
           </AttentionBanner>
         </div>
       )}

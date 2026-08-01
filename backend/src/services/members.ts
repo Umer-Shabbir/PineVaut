@@ -5,12 +5,13 @@
 import { and, desc, eq, ne, sql } from 'drizzle-orm';
 import { auth } from '@/auth';
 import { db } from '@/db';
-import { activityLog, googleAccounts, nodes, session, spaces, user, users } from '@/db/schema';
+import { activityLog, googleAccounts, jobs, nodes, session, spaces, user, users } from '@/db/schema';
 import { AppError, BadRequestError, ConflictError, NotFoundError, fromBetterAuthError } from '@/lib/errors';
 import { generateTempPassword } from '@/lib/generatePassword';
+import { QUEUE_MEMBER_TREE_REKEY, enqueue } from '@/jobs/queue';
 import { issueInvite } from '@/services/invites';
 import { scheduleChunkCleanup } from '@/services/nodes';
-import { collectOwnerStoredLocations } from '@/services/storage';
+import { collectOwnerStoredLocations, countPendingRekeyNodes } from '@/services/storage';
 
 export async function listMembers() {
   const rows = await db
@@ -387,6 +388,18 @@ export interface TreeTransfer {
   renamed: { from: string; to: string }[];
   /** Transferred spaces that were carrying a sub-allowance, which is dropped — see below. */
   allowancesCleared: number;
+  /**
+   * The `jobs` row tracking the background re-key (`src/jobs/memberTreeRekey.ts`), or null when there
+   * was nothing to re-key — an empty tree needs no follow-up work at all.
+   *
+   * The ownership change above is already real and complete by the time this function returns: the
+   * recipient owns these files, counts them against their quota, and sees them in their sidebar. What
+   * this job id tracks is a **separate, slower fact** — whether the ciphertext on Drive has caught up to
+   * what the database already says (ARCHITECTURE.md §6 "Per-user data keys"). Until it finishes, the
+   * recipient's own download of a transferred file will fail its integrity check, which is why the admin
+   * is shown progress rather than being told the transfer is finished the moment this call returns.
+   */
+  rekeyJobId: string | null;
 }
 
 /**
@@ -474,6 +487,12 @@ export async function transferMemberTree(fromUserId: string, toUserId: string): 
   // One transaction, because a tree half-transferred is a tree whose nodes and spaces disagree about who
   // owns them — and `nodes.owner_user_id` and `spaces.owner_user_id` are both `RESTRICT` against `users`,
   // so the half-state would also block the removal this exists to unblock.
+  //
+  // Every moved node is also stamped with `pending_rekey_from_user_id = fromUserId` in the same
+  // transaction as the ownership flip: the two facts ("this file now belongs to the recipient" and "its
+  // bytes still need re-keying to match") have to land together, or a crash between them would leave a
+  // node that looks owned by the recipient with nothing marking that its ciphertext is not actually
+  // theirs yet (ARCHITECTURE.md §6 "Per-user data keys").
   await db.transaction(async (tx) => {
     for (const space of plan) {
       await tx
@@ -481,7 +500,10 @@ export async function transferMemberTree(fromUserId: string, toUserId: string): 
         .set({ ownerUserId: toUserId, name: space.name, allowanceBytes: null, updatedAt: new Date() })
         .where(eq(spaces.id, space.id));
     }
-    await tx.update(nodes).set({ ownerUserId: toUserId }).where(eq(nodes.ownerUserId, fromUserId));
+    await tx
+      .update(nodes)
+      .set({ ownerUserId: toUserId, pendingRekeyFromUserId: fromUserId })
+      .where(eq(nodes.ownerUserId, fromUserId));
   });
 
   const bytes = Number(counts?.bytes ?? 0);
@@ -492,6 +514,33 @@ export async function transferMemberTree(fromUserId: string, toUserId: string): 
       and(eq(nodes.ownerUserId, toUserId), eq(nodes.type, 'file'), sql`${nodes.state} in ('ready', 'pending')`),
     );
 
+  // Nothing to re-key if nothing moved — an empty tree needs no background work and no job row to poll.
+  let rekeyJobId: string | null = null;
+  if (Number(counts?.files ?? 0) > 0) {
+    const [job] = await db
+      .insert(jobs)
+      .values({
+        type: 'member-tree-rekey',
+        userId: toUserId,
+        subject: `Files handed over from ${source.displayName}`,
+        status: 'queued',
+        progress: 0,
+      })
+      .returning({ id: jobs.id });
+    rekeyJobId = job.id;
+
+    const queued = await enqueue(QUEUE_MEMBER_TREE_REKEY, { fromUserId, toUserId, jobId: job.id });
+    if (queued === null) {
+      // Same posture as any other job the runner couldn't accept (`src/services/upload.ts` `failUpload`):
+      // the ownership change already happened and is not undone — only the re-key is stuck — so the row
+      // says so rather than silently leaving an admin to wonder why files never open.
+      await db
+        .update(jobs)
+        .set({ status: 'failed', error: "This server isn't processing background work right now." })
+        .where(eq(jobs.id, job.id));
+    }
+  }
+
   return {
     spaces: plan.length,
     files: Number(counts?.files ?? 0),
@@ -499,6 +548,30 @@ export async function transferMemberTree(fromUserId: string, toUserId: string): 
     overBytes: Math.max(Number(recipientUsage?.used ?? 0) - recipient.quotaBytes, 0),
     renamed,
     allowancesCleared: plan.filter((s) => s.clearedAllowance).length,
+    rekeyJobId,
+  };
+}
+
+export interface RekeyProgress {
+  status: 'queued' | 'active' | 'completed' | 'failed';
+  /** How many nodes are still waiting to be re-keyed — 0 once the job is done. */
+  remaining: number;
+  error: string | null;
+}
+
+/** Progress on a tree transfer's background re-key, for the admin dialog to poll. */
+export async function getRekeyProgress(jobId: string, fromUserId: string, toUserId: string): Promise<RekeyProgress> {
+  const [job] = await db
+    .select({ status: jobs.status, error: jobs.error })
+    .from(jobs)
+    .where(eq(jobs.id, jobId))
+    .limit(1);
+  if (!job) throw new NotFoundError('That transfer is no longer being tracked.');
+
+  return {
+    status: job.status,
+    remaining: await countPendingRekeyNodes(fromUserId, toUserId),
+    error: job.error,
   };
 }
 

@@ -23,12 +23,14 @@ import {
   AccountSuspendedError,
   AppError,
   BadRequestError,
+  MaintenanceModeError,
   NotFoundError,
   PasswordChangeRequiredError,
   ReadOnlyError,
   UnauthorizedError,
 } from '@/lib/errors';
 import { uploadStore } from '@/lib/uploadStore';
+import { getSetting } from '@/services/settings';
 import { abandonReservation, queueUploadProcessing, reserveUpload } from '@/services/upload';
 
 /** What the tus layer persists alongside an upload so later requests can be authorized offline. */
@@ -99,6 +101,22 @@ function denyReadOnlyUpload(appUser: { readOnly: boolean }): void {
   if (appUser.readOnly) throw new ReadOnlyError();
 }
 
+/**
+ * The household-wide sibling of {@link denyReadOnlyUpload} — `settings.maintenanceMode`
+ * (src/services/settings.ts), re-applied here for the same reason: tus sits above the router, so
+ * nothing the router would otherwise enforce as middleware reaches this endpoint for free. Applies to
+ * every member, admin included — falls back to allowing the request if the settings read itself fails,
+ * matching `denyWhenMaintenanceMode`'s own fail-safe posture (a database hiccup must not turn every
+ * upload in the household into a 503).
+ */
+async function denyMaintenanceModeUpload(): Promise<void> {
+  try {
+    if ((await getSetting('maintenanceMode')) === 1) throw new MaintenanceModeError();
+  } catch (err) {
+    if (err instanceof MaintenanceModeError) throw err;
+  }
+}
+
 export const tusServer = new Server({
   path: '/api/upload',
   datastore: uploadStore,
@@ -112,6 +130,7 @@ export const tusServer = new Server({
   async onIncomingRequest(req, uploadId) {
     const appUser = await requireUploadSession(req);
     denyReadOnlyUpload(appUser);
+    await denyMaintenanceModeUpload();
     // POST (create) has no upload to own yet — onUploadCreate authorizes what it is being asked to
     // create. Every other verb addresses an existing upload and must prove it belongs here.
     if (req.method === 'POST' || !uploadId) return;
@@ -138,6 +157,7 @@ export const tusServer = new Server({
   async onUploadCreate(req, upload) {
     const appUser = await requireUploadSession(req);
     denyReadOnlyUpload(appUser);
+    await denyMaintenanceModeUpload();
 
     const raw = upload.metadata ?? {};
     const parsed = createMetadataSchema.safeParse({

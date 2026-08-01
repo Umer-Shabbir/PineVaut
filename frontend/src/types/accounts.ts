@@ -38,6 +38,14 @@ export interface PoolAccount {
   reserveBytes: number | null;
   linkedAt: string;
   /**
+   * This Drive's planned end of life, or null when none is set (Architecture.md §7 "Drive lifecycle").
+   *
+   * A schedule, not a control: nothing about placement or access changes because this is set. It only
+   * tells the scheduled maintenance when to start the same evacuation "Remove from pool" runs on demand,
+   * far enough ahead that the Drive is empty by the date rather than on it.
+   */
+  eolAt: string | null;
+  /**
    * How many files currently keep one of their copies on this account. Stands
    * in for aggregating Architecture.md §4's `chunk_locations` table, which
    * the frontend does not model directly.

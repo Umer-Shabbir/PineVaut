@@ -10,11 +10,13 @@ import { db } from '@/db';
 import { users } from '@/db/schema';
 import {
   AccountSuspendedError,
+  MaintenanceModeError,
   PasswordChangeRequiredError,
   ForbiddenError,
   ReadOnlyError,
   UnauthorizedError,
 } from '@/lib/errors';
+import { getSetting } from '@/services/settings';
 
 export interface AppUser {
   id: string;
@@ -114,6 +116,31 @@ export function denyWhenReadOnly(req: Request, _res: Response, next: NextFunctio
     return;
   }
   next();
+}
+
+/**
+ * The household-wide sibling of {@link denyWhenReadOnly} — `settings.maintenanceMode`, mounted on
+ * exactly the same routes and for the same reason: those are the acts that change what the pool holds
+ * (upload, copy, delete, purge, empty the trash). Applies to **everyone**, admin included — the whole
+ * point of the flag is "nothing writes to the pool right now", not "members can't write right now".
+ *
+ * A read per request rather than the module-variable pattern `driveRetryMaxAttempts` uses
+ * (`routes/settings.ts`): this file already imports `services/settings` nowhere near a Drive token, so
+ * there's no acyclic-import constraint pushing it out, and `getSetting` is already cached in-process
+ * (`services/settings.ts`) — a second cache here would just be the same value read through a different
+ * door. Failing the settings read falls back to *off*, matching this registry's own "fail safe" posture:
+ * a database hiccup must not turn every write route in the app into a 503 (AGENTS.md §12).
+ */
+export async function denyWhenMaintenanceMode(_req: Request, _res: Response, next: NextFunction): Promise<void> {
+  try {
+    if ((await getSetting('maintenanceMode')) === 1) {
+      next(new MaintenanceModeError());
+      return;
+    }
+    next();
+  } catch {
+    next();
+  }
 }
 
 /**

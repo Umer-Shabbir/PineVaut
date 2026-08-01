@@ -10,7 +10,8 @@
 // fails at the first one that does not hold:
 //
 //   1. the pool has enough active Drives to satisfy the replica count at all
-//   2. a small file of the drill's own making is chunked, encrypted and placed
+//   2. a small file of the drill's own making is chunked, encrypted (under the admin's own data key,
+//      ARCHITECTURE.md §6 "Per-user data keys") and placed
 //   3. its copies really are on that many *different* Drives
 //   4. one copy is **destroyed at Google for real** — not simulated, because §9's own note is that
 //      deleting only the row proves nothing
@@ -39,6 +40,7 @@ import { ConflictError } from '@/lib/errors';
 import { RESTORE_DRILL_TASK } from '@/services/maintenance';
 import { ensureStarterSpace } from '@/services/spaces';
 import * as storage from '@/services/storage';
+import { dataKeyFor } from '@/services/userKeys';
 
 /**
  * 64 KiB — the same size the 2026-07-27 restore test used, and deliberately smaller than one chunk so the
@@ -85,8 +87,9 @@ export async function runRestoreDrill(adminUserId: string): Promise<DrillOutcome
 
     // ── 2. Store a file of our own making ──
     const space = await ensureStarterSpace(adminUserId);
+    const userKey = await dataKeyFor(adminUserId);
     const chunkId = randomUUID();
-    const sealed = sealChunk(chunkId, plaintext);
+    const sealed = sealChunk(userKey, chunkId, plaintext);
 
     const [node] = await db
       .insert(nodes)
@@ -112,12 +115,11 @@ export async function runRestoreDrill(adminUserId: string): Promise<DrillOutcome
         sizeBytes: sealed.sizeBytes,
         nonce: sealed.nonce,
         checksum: sealed.checksum,
-        keyId: sealed.keyId,
         placements,
         storedBytes: sealed.blob.length,
       },
     ]);
-    record('Stored a test file', true, `${DRILL_BYTES / 1024} KiB, sealed with key ${sealed.keyId}.`);
+    record('Stored a test file', true, `${DRILL_BYTES / 1024} KiB, sealed with this admin's own data key.`);
 
     // ── 3. On that many *different* Drives ──
     const drives = new Set(placements.map((p) => p.googleAccountId));
@@ -179,7 +181,7 @@ export async function runRestoreDrill(adminUserId: string): Promise<DrillOutcome
     let restored: Buffer;
     try {
       const blob = await storage.fetchChunkBlob(chunk.locations);
-      restored = openChunk(chunk.id, chunk.keyId, blob, chunk.nonce, chunk.checksum);
+      restored = openChunk(userKey, chunk.id, blob, chunk.nonce, chunk.checksum);
     } catch {
       record('Read back and verified', false, 'The stored copy could not be decrypted or failed its check.');
       return finish(steps, 'The file could not be read back from the pool.');

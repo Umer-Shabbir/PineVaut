@@ -8,7 +8,7 @@
  * How a value is rendered and edited. The Settings screen switches on this rather than on the key, so
  * a setting added on the backend appears here with the right control and no frontend change.
  */
-export type SettingUnit = 'bytes' | 'milliseconds' | 'minutes' | 'days' | 'count';
+export type SettingUnit = 'bytes' | 'milliseconds' | 'minutes' | 'days' | 'count' | 'percent';
 
 export type SettingGroup = 'redundancy' | 'uploads' | 'members' | 'maintenance' | 'security';
 
@@ -29,15 +29,16 @@ export interface Setting {
   appliesToNewWorkOnly: boolean;
 }
 
-/** The seven scheduled tasks (`backend/src/jobs/queue.ts` `HousekeepingTask`). */
+/** The scheduled tasks (`backend/src/jobs/queue.ts` `HousekeepingTask`). */
 export type MaintenanceTask =
   | 'rebuild-scan'
   | 'token-check'
+  | 'eol-lifecycle'
   | 'reservation-sweep'
   | 'trash-purge'
   | 'metadata-backup'
   | 'integrity-scan'
-  | 'key-rewrap';
+  | 'token-rewrap';
 
 /**
  * `partial` is a pass that finished and still left work undone — a pool with no room, a Drive that
@@ -57,12 +58,16 @@ export interface MaintenanceTaskStatus {
   lastRunUnfinished: boolean;
 }
 
+/**
+ * Master-key rotation progress. File-chunk keys never rotate at all (each member's own data key is
+ * generated once at signup) — this is only ever about the two kinds of secret still sealed under the
+ * master key: a pooled Drive's OAuth tokens, and a member's own sealed data key.
+ */
 export interface KeyRotationStatus {
   /** A label, never key material. */
   activeKeyId: string;
-  chunksOnActiveKey: number;
-  chunksOnOldKeys: number;
   accountsOnOldKeys: number;
+  userKeysOnOldKeys: number;
   inProgress: boolean;
 }
 

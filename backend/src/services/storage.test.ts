@@ -9,13 +9,15 @@
 // The Drive client is mocked: these paths move bytes to Google and a test must never need real
 // credentials (AGENTS.md §11). Everything else is real, including the database, so the allocator is
 // choosing from actual rows.
-import { randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { eq, inArray } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const uploadChunk = vi.fn(async () => `drive-file-${randomUUID()}`);
-const downloadChunk = vi.fn();
-const deleteChunk = vi.fn(async () => {});
+const uploadChunk = vi.fn<(session: unknown, name: string, blob: Buffer) => Promise<string>>(
+  async () => `drive-file-${randomUUID()}`,
+);
+const downloadChunk = vi.fn<(session: unknown, path: string) => Promise<Buffer>>(async () => Buffer.alloc(0));
+const deleteChunk = vi.fn<(session: unknown, path: string) => Promise<void>>(async () => {});
 
 vi.mock('@/drive/client', () => ({
   uploadChunk,
@@ -43,15 +45,14 @@ vi.mock('@/jobs/queue', () => ({
     'trash-purge',
     'metadata-backup',
     'integrity-scan',
-    'key-rewrap',
+    'token-rewrap',
   ],
 }));
 
 const { db, pool } = await import('@/db');
 const { chunkLocations, chunks, googleAccounts, nodes, user, users } = await import('@/db/schema');
-const { sealedSizeOf } = await import('@/lib/chunkCrypto');
+const { openChunk, sealChunk, sealedSizeOf } = await import('@/lib/chunkCrypto');
 const { sealSecret } = await import('@/lib/crypto');
-const { ACTIVE_KEY_ID } = await import('@/lib/keyring');
 const { ConflictError } = await import('@/lib/errors');
 const { assertPoolIsolated, reapStrayTestFixtures, removeTestOwner } = await import(
   '@/lib/testFixtures'
@@ -59,6 +60,7 @@ const { assertPoolIsolated, reapStrayTestFixtures, removeTestOwner } = await imp
 const spacesService = await import('@/services/spaces');
 const storage = await import('@/services/storage');
 const { invalidateSettingsCache, resetSetting, updateSettings } = await import('@/services/settings');
+const { dataKeyFor, generateSealedDataKey } = await import('@/services/userKeys');
 
 const ownerId = `test-${randomUUID()}`;
 const ONE_GIB = 1024 ** 3;
@@ -123,7 +125,7 @@ beforeAll(async () => {
     email: `${ownerId}@pinevault.test`,
     emailVerified: false,
   });
-  await db.insert(users).values({ id: ownerId, role: 'admin', quotaBytes: ONE_GIB });
+  await db.insert(users).values({ id: ownerId, role: 'admin', quotaBytes: ONE_GIB, dataKeySealed: generateSealedDataKey() });
   spaceId = (await spacesService.ensureStarterSpace(ownerId)).id;
 });
 
@@ -233,7 +235,6 @@ describe('the pool’s books', () => {
         sizeBytes: PLAINTEXT_BYTES,
         nonce: Buffer.alloc(12).toString('base64'),
         checksum: 'c'.repeat(64),
-        keyId: ACTIVE_KEY_ID,
         placements,
         storedBytes: BLOB.length,
       },
@@ -396,5 +397,164 @@ describe('placeChunk — the reserve an owner keeps', () => {
     // never touches this setting behaves exactly as it did before the reserve existed.
     const placements = await storage.placeChunk(randomUUID(), BLOB);
     expect(placements).toHaveLength(2);
+  });
+});
+
+// ── Re-keying a transferred tree onto its new owner's data key (ARCHITECTURE.md §6 "Per-user data
+// keys", DESIGN.md §4.12 "Handing over a tree") ────────────────────────────────────────────────────
+//
+// Covers the bug an app-wide audit found after per-member data keys shipped: `transferMemberTree`
+// (src/services/members.ts) only ever flipped `nodes.owner_user_id` — it never touched the ciphertext
+// on Drive, which stayed sealed under the *departing* member's key. `rekeyMemberTree` is the fix, and
+// this is squarely AGENTS.md §12's "test the risky parts": a silent failure here means a member
+// receives a tree of files that look like theirs and can never be opened.
+describe('rekeyMemberTree — a transferred tree becomes readable by its new owner', () => {
+  const secondOwnerId = `test-second-${randomUUID()}`;
+  /** A real in-memory Drive, keyed by remote path — the shared `downloadChunk.mockResolvedValue(BLOB)`
+   * from the outer `beforeEach` answers with an unrelated fixed blob, which is wrong for a test that
+   * needs to read back the *specific* ciphertext it just sealed and re-sealed. */
+  const blobsByPath = new Map<string, Buffer>();
+
+  beforeAll(async () => {
+    await db.insert(user).values({
+      id: secondOwnerId,
+      name: 'Second Storage Test User',
+      email: `${secondOwnerId}@pinevault.test`,
+      emailVerified: false,
+    });
+    await db
+      .insert(users)
+      .values({ id: secondOwnerId, role: 'member', quotaBytes: ONE_GIB, dataKeySealed: generateSealedDataKey() });
+  });
+
+  afterAll(async () => {
+    await removeTestOwner(secondOwnerId);
+  });
+
+  beforeEach(() => {
+    blobsByPath.clear();
+    uploadChunk.mockImplementation(async (_session: unknown, name: string, blob: Buffer) => {
+      const path = `drive-file-${name}-${randomUUID()}`;
+      blobsByPath.set(path, Buffer.from(blob));
+      return path;
+    });
+    downloadChunk.mockImplementation(async (_session: unknown, path: string) => {
+      const blob = blobsByPath.get(path);
+      if (!blob) throw new Error('not found');
+      return blob;
+    });
+    deleteChunk.mockImplementation(async (_session: unknown, path: string) => {
+      blobsByPath.delete(path);
+    });
+  });
+
+  /** A node genuinely owned (and sealed) as `ownerId`, then flipped to `secondOwnerId` and marked pending —
+   * exactly what `transferMemberTree`'s transaction does, reproduced here without the rest of that service. */
+  async function addTransferredNode(): Promise<{ nodeId: string; chunkId: string; plaintext: Buffer }> {
+    const plaintext = randomBytes(2048);
+    const fromKey = await dataKeyFor(ownerId);
+    const chunkId = randomUUID();
+    const sealed = sealChunk(fromKey, chunkId, plaintext);
+
+    // Two Drives with room, so `placeChunk`'s real allocator (REPLICA_COUNT = 2) has somewhere to put
+    // both copies — the same shape any real upload leaves behind.
+    await addAccount(ONE_GIB);
+    await addAccount(ONE_GIB);
+    const placements = await storage.placeChunk(chunkId, sealed.blob);
+
+    const [node] = await db
+      .insert(nodes)
+      .values({
+        spaceId,
+        ownerUserId: secondOwnerId,
+        pendingRekeyFromUserId: ownerId,
+        name: `transferred-${randomUUID()}.bin`,
+        type: 'file',
+        sizeBytes: plaintext.length,
+        state: 'ready',
+      })
+      .returning({ id: nodes.id });
+
+    await db.insert(chunks).values({
+      id: chunkId,
+      nodeId: node.id,
+      index: 0,
+      sizeBytes: sealed.sizeBytes,
+      nonce: sealed.nonce,
+      checksum: sealed.checksum,
+    });
+    for (const placement of placements) {
+      await db.insert(chunkLocations).values({ chunkId, ...placement });
+    }
+
+    return { nodeId: node.id, chunkId, plaintext };
+  }
+
+  it('re-seals a transferred file so its new owner can actually decrypt it', async () => {
+    const { nodeId, chunkId, plaintext } = await addTransferredNode();
+
+    const { remaining } = await storage.rekeyMemberTree(ownerId, secondOwnerId);
+    expect(remaining).toBe(0);
+
+    // The marker is cleared — the resume cursor this job depends on.
+    const [node] = await db.select({ pendingRekeyFromUserId: nodes.pendingRekeyFromUserId }).from(nodes).where(eq(nodes.id, nodeId));
+    expect(node.pendingRekeyFromUserId).toBeNull();
+
+    // The bug this closes, made concrete: the new owner's own key must now open it, via the same
+    // `fetchChunkBlob` a real download uses.
+    const [chunk] = await db.select().from(chunks).where(eq(chunks.id, chunkId));
+    const locations = await db
+      .select({ googleAccountId: chunkLocations.googleAccountId, remotePath: chunkLocations.remotePath })
+      .from(chunkLocations)
+      .where(eq(chunkLocations.chunkId, chunkId));
+    const blob = await storage.fetchChunkBlob(locations);
+    const toKey = await dataKeyFor(secondOwnerId);
+    expect(openChunk(toKey, chunkId, blob, chunk.nonce, chunk.checksum).equals(plaintext)).toBe(true);
+
+    // ...and the *old* owner's key must not — proving this actually re-keyed rather than merely
+    // re-uploading the same ciphertext under a new path.
+    const fromKey = await dataKeyFor(ownerId);
+    expect(() => openChunk(fromKey, chunkId, blob, chunk.nonce, chunk.checksum)).toThrow();
+
+    await db.delete(nodes).where(eq(nodes.id, nodeId));
+  });
+
+  it('is safe to re-run on a node already re-keyed — the marker being clear means nothing to do', async () => {
+    const { nodeId } = await addTransferredNode();
+    await storage.rekeyMemberTree(ownerId, secondOwnerId);
+
+    // A second pass must not try to open ciphertext that is no longer sealed under `ownerId`'s key at
+    // all — if it did, this would throw instead of quietly finding nothing pending.
+    const { remaining } = await storage.rekeyMemberTree(ownerId, secondOwnerId);
+    expect(remaining).toBe(0);
+
+    await db.delete(nodes).where(eq(nodes.id, nodeId));
+  });
+
+  it('leaves an unrelated node with no pending marker completely alone', async () => {
+    const untouched = await addNode();
+
+    await storage.rekeyMemberTree(ownerId, secondOwnerId);
+
+    const [node] = await db.select({ ownerUserId: nodes.ownerUserId }).from(nodes).where(eq(nodes.id, untouched));
+    expect(node.ownerUserId).toBe(ownerId);
+
+    await db.delete(nodes).where(eq(nodes.id, untouched));
+  });
+
+  it('reports how many nodes are still pending, for the transfer dialog to poll', async () => {
+    const first = await addTransferredNode();
+    const second = await addTransferredNode();
+
+    expect(await storage.countPendingRekeyNodes(ownerId, secondOwnerId)).toBeGreaterThanOrEqual(2);
+
+    await storage.rekeyMemberTree(ownerId, secondOwnerId, 1);
+    // Only one of the two nodes fits in a batch of 1, so one is still pending.
+    expect(await storage.countPendingRekeyNodes(ownerId, secondOwnerId)).toBeGreaterThanOrEqual(1);
+
+    await storage.rekeyMemberTree(ownerId, secondOwnerId);
+    expect(await storage.countPendingRekeyNodes(ownerId, secondOwnerId)).toBe(0);
+
+    await db.delete(nodes).where(inArray(nodes.id, [first.nodeId, second.nodeId]));
   });
 });

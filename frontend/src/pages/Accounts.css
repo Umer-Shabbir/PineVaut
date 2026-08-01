@@ -13,6 +13,10 @@
   gap: var(--space-4);
 }
 
+.pv-accounts__skeleton-gap {
+  margin-top: var(--space-2);
+}
+
 /* The pool's headroom, above the Drives because it is a property of all of them together. */
 .pv-accounts__headroom > .pv-card__body {
   display: flex;

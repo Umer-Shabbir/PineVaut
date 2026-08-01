@@ -45,6 +45,20 @@ export interface CurrentUser {
    * changes it. The server enforces the same limit regardless.
    */
   previewMaxBytes: number;
+  /**
+   * The household default for where this member's allowance bar turns amber, unless `softQuotaBytes`
+   * above is set — a member's own threshold is more specific and takes precedence over this one
+   * (`components/UserMenu.tsx`, `components/QuotaBar.tsx`).
+   */
+  memberNearQuotaPercent: number;
+  /**
+   * Whole-app maintenance mode (`settings.maintenanceMode`) — told to every member, admin included, for
+   * the same reason `suspended` is: it is the reason upload/copy/delete are about to be refused, and a
+   * member who cannot be told why gets a blank-feeling app rather than an explanation (DESIGN.md §6.5).
+   * The server enforces the refusal regardless of what this says; this only lets the app show a banner
+   * and disable the affected buttons up front.
+   */
+  maintenanceMode: boolean;
 }
 
 /**

@@ -45,6 +45,7 @@ const { assertPoolIsolated, reapStrayTestFixtures, removeTestOwner } = await imp
 const accountsService = await import('@/services/accounts');
 const storage = await import('@/services/storage');
 const spacesService = await import('@/services/spaces');
+const { generateSealedDataKey } = await import('@/services/userKeys');
 
 const ownerId = `test-${randomUUID()}`;
 const PLAINTEXT_BYTES = 4096;
@@ -123,7 +124,7 @@ beforeAll(async () => {
     email: `${ownerId}@pinevault.test`,
     emailVerified: false,
   });
-  await db.insert(users).values({ id: ownerId, role: 'admin', quotaBytes: ONE_GIB });
+  await db.insert(users).values({ id: ownerId, role: 'admin', quotaBytes: ONE_GIB, dataKeySealed: generateSealedDataKey() });
   spaceId = (await spacesService.ensureStarterSpace(ownerId)).id;
 
   accountA = await addAccount(ONE_GIB, STORED_BYTES);

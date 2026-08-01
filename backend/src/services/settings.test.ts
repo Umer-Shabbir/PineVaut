@@ -25,6 +25,7 @@ import {
   resetSetting,
   updateSettings,
 } from '@/services/settings';
+import { generateSealedDataKey } from '@/services/userKeys';
 
 const adminId = `test-${randomUUID()}`;
 
@@ -35,7 +36,7 @@ beforeAll(async () => {
     email: `${adminId}@pinevault.test`,
     emailVerified: false,
   });
-  await db.insert(users).values({ id: adminId, role: 'admin', quotaBytes: 1024 ** 3 });
+  await db.insert(users).values({ id: adminId, role: 'admin', quotaBytes: 1024 ** 3, dataKeySealed: generateSealedDataKey() });
 });
 
 afterEach(async () => {

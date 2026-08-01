@@ -39,6 +39,8 @@ const accountColumns = {
   /** This Drive's own headroom override, or null when it follows the household setting. */
   reserveBytes: googleAccounts.reserveBytes,
   linkedAt: googleAccounts.linkedAt,
+  /** This Drive's planned end of life, or null when none is set (ARCHITECTURE.md §7 "Drive lifecycle"). */
+  eolAt: googleAccounts.eolAt,
   // Files with at least one copy on this account — what Screen 12 has to state before the admin
   // removes it, and what makes the removal consequential rather than administrative.
   filesWithCopyHere: sql<string>`coalesce((
@@ -362,6 +364,81 @@ export async function setAccountReserve(id: string, reserveBytes: number | null)
   await db.update(googleAccounts).set({ reserveBytes }).where(eq(googleAccounts.id, id));
 }
 
+// ── Drive lifecycle: a planned end of life (ARCHITECTURE.md §7 "Drive lifecycle") ───────────
+
+/**
+ * Sets or clears this Drive's planned end of life.
+ *
+ * `null` clears it — the Drive goes back to having no schedule, exactly like one that never had a date
+ * set. Unlike {@link setAccountReserve} there is no lower bound to enforce against a registry range: any
+ * date is a legitimate thing for an admin to record, including one in the past. A past date is not an
+ * error to refuse, it is a fact the lifecycle task below will act on at its very next pass — the same
+ * posture `DESIGN.md` §4.4 already takes toward over-allocation, applied to a date instead of a byte
+ * count.
+ *
+ * Refused only for a Drive already leaving the pool: an evacuation in progress already means "this Drive
+ * is going", and setting an EOL date on top of that would describe a schedule for something already
+ * under way, which is confusing rather than informative.
+ */
+export async function setAccountEol(id: string, eolAt: Date | null): Promise<void> {
+  const account = await getAccount(id);
+  if (account.status === 'leaving' && eolAt !== null) {
+    throw new ConflictError('This Drive is already leaving the pool, so an end-of-life date would not change anything.');
+  }
+  await db.update(googleAccounts).set({ eolAt }).where(eq(googleAccounts.id, id));
+}
+
+export interface EolLifecycleReport {
+  /** Drives with an EOL date close enough that this pass started (or continued) evacuating them. */
+  started: number;
+  /** Drives whose evacuation finished this pass and have left the pool. */
+  finished: number;
+  /** Drives due but which the pool could not yet rebuild elsewhere — not an error, just not yet. */
+  deferred: number;
+}
+
+/**
+ * The scheduled half of a Drive's lifecycle (ARCHITECTURE.md §8 `eol-lifecycle`, driven by the cron
+ * ping in §9). Finds every Drive whose end-of-life date is within `driveEolLeadDays` and is not already
+ * leaving, and starts it on exactly the path `beginAccountRemoval` already runs for a manual removal —
+ * this task's whole job is deciding *when* to press that button, not reimplementing what it does.
+ *
+ * **Deliberately swallows the refusal a full pool gives.** `beginAccountRemoval` throws a `ConflictError`
+ * when the rest of the pool has nowhere to put this Drive's copies, which is the right thing for an admin
+ * pressing a button to see immediately. A scheduled task has nobody watching it fail synchronously, so the
+ * refusal is counted as `deferred` instead and the pass moves on — the Drive stays in the pool, exactly as
+ * it was, and the next pass tries again. A Drive that stays deferred past its own EOL date is exactly the
+ * condition the Overview's headroom reporting (`summarizeHeadroom`) already exists to make visible, so
+ * this task does not duplicate that warning.
+ */
+export async function runEolLifecycle(): Promise<EolLifecycleReport> {
+  const leadDays = await getSetting('driveEolLeadDays');
+  const dueBy = new Date(Date.now() + leadDays * 24 * 60 * 60 * 1000);
+
+  const due = await db
+    .select({ id: googleAccounts.id })
+    .from(googleAccounts)
+    .where(and(isNotNull(googleAccounts.eolAt), ne(googleAccounts.status, 'leaving'), sql`${googleAccounts.eolAt} <= ${dueBy}`));
+
+  const report: EolLifecycleReport = { started: 0, finished: 0, deferred: 0 };
+
+  for (const { id } of due) {
+    try {
+      const outcome = await beginAccountRemoval(id);
+      if (outcome.status === 'removed') report.finished += 1;
+      else report.started += 1;
+    } catch (err) {
+      if (err instanceof ConflictError) {
+        report.deferred += 1;
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  return report;
+}
+
 // ── What the admin overview cannot work out for itself ───────────────────────
 
 export interface AllocationSummary {
@@ -444,6 +521,33 @@ export async function summarizeAllocation(): Promise<AllocationSummary> {
             ? 'warning'
             : 'ok',
   };
+}
+
+export interface AlertThresholds {
+  /** `settings.accountNearFullPercent` — a Drive's own usage, as a share of its own capacity. */
+  accountNearFullPercent: number;
+  /**
+   * `settings.underReplicatedWarnCount` — files down to one copy tolerated before the Overview raises a
+   * banner. Never applies to files with *no* copy left anywhere — those are always reported.
+   */
+  underReplicatedWarnCount: number;
+}
+
+/**
+ * The two admin-set alert thresholds the Overview needs but cannot read for itself
+ * (`settings.accountNearFullPercent`, `settings.underReplicatedWarnCount`; DESIGN.md §4.12 "the eyes").
+ *
+ * Same reasoning as `summarizeAllocation`'s own comment: `/api/settings` is admin-only, so a client
+ * deciding when to raise a banner needs either policy it cannot read or a bundled constant that goes
+ * stale the moment an admin moves it. Bundled into `PoolReport` rather than a route of its own, for the
+ * same reason `getPoolReport` already bundles three unrelated things — one screen, read in one breath.
+ */
+export async function summarizeAlertThresholds(): Promise<AlertThresholds> {
+  const [accountNearFullPercent, underReplicatedWarnCount] = await Promise.all([
+    getSetting('accountNearFullPercent'),
+    getSetting('underReplicatedWarnCount'),
+  ]);
+  return { accountNearFullPercent, underReplicatedWarnCount };
 }
 
 export interface HeadroomSummary {
@@ -573,25 +677,27 @@ export interface PoolReport {
   allocation: AllocationSummary;
   headroom: HeadroomSummary;
   consentScreen: ConsentScreenWarning;
+  alerts: AlertThresholds;
 }
 
 /**
- * The three facts the admin overview cannot derive from the account list and the roster, read together
+ * The four facts the admin overview cannot derive from the account list and the roster, read together
  * because they are read on one screen in one breath.
  *
  * Bundled for the same reason `GET /api/maintenance` carries the rotation, the drill and the backup
  * subject rather than splitting them across three routes: on a free-tier database whose first query
- * after a quiet period is already slow (§10), three requests to draw one card is the wrong shape.
+ * after a quiet period is already slow (§10), four requests to draw one card is the wrong shape.
  * `GET /api/accounts/pool-health` stays exactly as it was — its two counts are documented in §8 and read
  * by the same screen, and widening it would change a contract for no reason.
  */
 export async function getPoolReport(): Promise<PoolReport> {
-  const [allocation, headroom, consentScreen] = await Promise.all([
+  const [allocation, headroom, consentScreen, alerts] = await Promise.all([
     summarizeAllocation(),
     summarizeHeadroom(),
     detectConsentScreenProblem(),
+    summarizeAlertThresholds(),
   ]);
-  return { allocation, headroom, consentScreen };
+  return { allocation, headroom, consentScreen, alerts };
 }
 
 // ── Starting a rebalance (ARCHITECTURE.md §7 "rebalancing") ─────────────────

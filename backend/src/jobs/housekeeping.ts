@@ -4,12 +4,15 @@
 //   rebuild-scan       re-replicate chunks that have fallen below the replica count (§7 "loss")
 //   token-check        find grants Google has stopped honouring, before an upload does (§5)
 //   capacity-refresh   re-read how large each pooled Drive really is, and record the reading (§5, §11)
+//   eol-lifecycle      start evacuating a Drive whose planned end of life is close (§7 "Drive lifecycle")
 //   reservation-sweep  release `pending` nodes whose transfer never finished (§8)
 //   trash-purge        remove trashed items past their retention window (DESIGN.md §4.6)
 //   metadata-backup    seal the index a vault cannot be rebuilt without (§6, §9)
 //   integrity-scan     confirm the pool still holds what `chunk_locations` says it does, and that a
 //                      sample of it still opens (§8)
-//   key-rewrap         re-seal the vault under a new master key, a batch at a time (§6)
+//   token-rewrap       re-seal pooled Drives' stored tokens and members' own data keys onto a new master
+//                      key, if one is being rotated (§6) — file content itself is never touched, since
+//                      chunk keys no longer rotate at all (decided with the user, 2026-08-01)
 //
 // Each is a separate job on one queue, so a failure retries that task alone on pg-boss's backoff
 // without dragging the others with it. The work itself belongs to the services that own the data;
@@ -26,9 +29,11 @@
 // same silent-success problem in a smaller box.
 import type { HousekeepingJobData } from '@/jobs/queue';
 import { checkAccountGrants } from '@/services/accountLinks';
+import { runEolLifecycle } from '@/services/accounts';
+import { sendAlert } from '@/services/alerts';
 import { trimAuditLog } from '@/services/audit';
 import { deepVerifyChunks, verifyStoredCopies } from '@/services/integrity';
-import { getRotationStatus, rewrapNextBatch } from '@/services/keyRotation';
+import { getRotationStatus, rewrapSecrets } from '@/services/keyRotation';
 import { recordRun, trimRunHistory, type TaskResult } from '@/services/maintenance';
 import { runMetadataBackup } from '@/services/metadataBackup';
 import { purgeExpiredTrash } from '@/services/nodes';
@@ -47,6 +52,12 @@ async function runRebuildScan(): Promise<TaskResult> {
   // Both of these are conditions an admin has to act on — more space, or a file that is simply gone —
   // so they are said out loud rather than counted silently, and they make the pass `partial`.
   if (report.unrecoverable > 0) {
+    // Genuine data loss, not a warning about capacity — this is the one condition on this whole task
+    // list worth waking an admin up for outside the app (src/services/alerts.ts).
+    void sendAlert(
+      'critical',
+      `${plural(report.unrecoverable, 'piece')} of a file in the pool has no copy left anywhere and cannot be rebuilt.`,
+    );
     return {
       outcome: 'partial',
       summary: `${plural(report.unrecoverable, 'piece')} of some file has no copy left anywhere. ${
@@ -73,6 +84,14 @@ async function runTokenCheck(): Promise<TaskResult> {
   const report = await checkAccountGrants();
 
   if (report.lapsed > 0) {
+    // Best-effort and outside the `partial` outcome above: the Overview already raises this (Screen 10's
+    // "permission expired" pill, ARCHITECTURE.md §5), and this is the same fact reaching an admin who
+    // isn't looking at it right now (src/services/alerts.ts). One line per pass rather than per Drive —
+    // a household with several Drives lapsing in one ping gets one message, not a flood.
+    void sendAlert(
+      'warning',
+      `${plural(report.lapsed, 'pooled Drive')} lost permission and needs re-consent. Uploads to it are paused.`,
+    );
     return {
       outcome: 'partial',
       summary: `${plural(report.lapsed, 'Drive')} needs permission renewed.`,
@@ -138,6 +157,35 @@ async function runCapacityRefresh(): Promise<TaskResult> {
   return {
     outcome: 'ok',
     summary: `${plural(refresh.changed, 'Drive')} reported ${direction} than last time. The pool has been updated.`,
+  };
+}
+
+/**
+ * Starts evacuating any Drive whose end-of-life date is now within `driveEolLeadDays`
+ * (ARCHITECTURE.md §7 "Drive lifecycle", `services/accounts.ts` `runEolLifecycle`).
+ *
+ * `deferred` — a Drive that is due but the pool has nowhere to put its copies yet — is `partial` rather
+ * than `ok`, on this file's own rule that a pass which left something undone is not a clean pass. It is
+ * not urgent in the way `rebuild-scan`'s `noRoom` is (nothing is under-replicated), but it is exactly the
+ * situation an admin needs to know about before the date arrives rather than after.
+ */
+async function runEolLifecycleTask(): Promise<TaskResult> {
+  const report = await runEolLifecycle();
+
+  if (report.deferred > 0) {
+    return {
+      outcome: 'partial',
+      summary: `${plural(report.deferred, 'Drive')} past due for its end-of-life date, but the pool has nowhere to move its files yet.`,
+    };
+  }
+  if (report.started === 0 && report.finished === 0) {
+    return { outcome: 'ok', summary: 'No Drive has an end-of-life date coming up.' };
+  }
+  return {
+    outcome: 'ok',
+    summary:
+      `${plural(report.started, 'Drive')} started emptying ahead of its end-of-life date` +
+      (report.finished > 0 ? `; ${plural(report.finished, 'Drive')} finished and left the pool.` : '.'),
   };
 }
 
@@ -247,31 +295,25 @@ async function runMetadataBackupTask(): Promise<TaskResult> {
   };
 }
 
-async function runKeyRewrap(): Promise<TaskResult> {
-  // The common case by far: no rotation is in progress, so this must cost nothing. One indexed count
-  // and out — an idle task should not be why a ping is slow.
+/**
+ * Re-seals pooled Drives' stored tokens and members' own data keys onto the current master key, if a
+ * master-key rotation is in progress. A no-op the moment nothing is left on a retired key, which is the
+ * common case and stays cheap: one indexed count per secret type, no Drive traffic and nothing decrypted
+ * or re-uploaded. File content itself never appears here — chunk keys do not rotate (decided with the
+ * user, 2026-08-01; see `src/services/keyRotation.ts`, `src/services/userKeys.ts`).
+ */
+async function runTokenRewrap(): Promise<TaskResult> {
   const status = await getRotationStatus();
-  if (status.chunksOnOldKeys === 0 && status.accountsOnOldKeys === 0) {
+  if (status.accountsOnOldKeys === 0 && status.userKeysOnOldKeys === 0) {
     return { outcome: 'ok', summary: 'Everything is sealed with the current key.' };
   }
 
-  const report = await rewrapNextBatch();
-  if (report.chunksRemaining === 0 && report.chunksFailed === 0) {
-    return {
-      outcome: 'ok',
-      summary:
-        'Re-keying finished — everything is on the current key. The previous key can be removed from ' +
-        'the server settings.',
-    };
-  }
+  const report = await rewrapSecrets();
   return {
-    outcome: report.chunksFailed > 0 ? 'partial' : 'ok',
+    outcome: 'ok',
     summary:
-      `Re-keyed ${plural(report.chunksRewrapped, 'piece')}` +
-      (report.tokensRewrapped > 0 ? ` and ${plural(report.tokensRewrapped, 'Drive’s credentials')}` : '') +
-      `; ${report.chunksRemaining} still to go` +
-      (report.chunksFailed > 0 ? `, ${report.chunksFailed} could not be re-keyed this time` : '') +
-      '.',
+      `Re-keyed ${plural(report.tokensRewrapped, 'Drive’s credentials')} and ` +
+      `${plural(report.userKeysRewrapped, 'member’s data key')}.`,
   };
 }
 
@@ -279,11 +321,12 @@ const RUNNERS: Record<HousekeepingJobData['task'], () => Promise<TaskResult>> = 
   'rebuild-scan': runRebuildScan,
   'token-check': runTokenCheck,
   'capacity-refresh': runCapacityRefresh,
+  'eol-lifecycle': runEolLifecycleTask,
   'reservation-sweep': runReservationSweep,
   'trash-purge': runTrashPurge,
   'metadata-backup': runMetadataBackupTask,
   'integrity-scan': runIntegrityScan,
-  'key-rewrap': runKeyRewrap,
+  'token-rewrap': runTokenRewrap,
 };
 
 export async function processHousekeeping(data: HousekeepingJobData): Promise<void> {
@@ -291,7 +334,7 @@ export async function processHousekeeping(data: HousekeepingJobData): Promise<vo
 
   // Trimmed from the back of one task rather than on a timer of its own: this is the last task queued
   // on every ping, so the history is tidied exactly as often as it grows, with no extra job.
-  if (data.task === 'key-rewrap') {
+  if (data.task === 'token-rewrap') {
     await trimRunHistory().catch(() => console.warn('Could not trim the maintenance history.'));
     await trimAuditLog().catch(() => console.warn('Could not trim the admin audit log.'));
   }

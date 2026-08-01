@@ -16,6 +16,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import type { PoolAccount } from '@/types/accounts';
+import type { PoolReport } from '@/types/pool';
 import type { HouseholdMember } from '@/types/members';
 import type { CurrentUser } from '@/types/session';
 
@@ -25,7 +26,7 @@ const getPoolHealth = vi.fn();
 // Rejects by default, which is the case worth having as the baseline: the page has to keep working from its
 // own arithmetic when the pool summary is unavailable, and every assertion below is about a figure it can
 // compute for itself. The tests that care about the guardrail threshold resolve it explicitly.
-const getPoolReport = vi.fn(() => Promise.reject(new Error('not available in this test')));
+const getPoolReport = vi.fn<() => Promise<PoolReport>>();
 
 vi.mock('@/api/members', () => ({ listMembers }));
 vi.mock('@/api/accounts', () => ({ listAccounts, getPoolHealth, getPoolReport }));
@@ -34,6 +35,38 @@ vi.mock('@/api/auth', () => ({ signOut: vi.fn(async () => {}) }));
 // thing between it and a session — the routing itself is App.test.tsx's job.
 vi.mock('@/lib/authContext', () => ({
   useAuthOutletContext: () => ({ user: ADMIN, refreshUser: vi.fn() }),
+}));
+// Stands in for the UploadProvider that really wraps every routed page (App.tsx, `lib/uploadContext.tsx`)
+// so its tray/activity panel survive navigation — irrelevant to this page's own assertions, and a real
+// provider would need a working IndexedDB and job-polling stack for no benefit here.
+vi.mock('@/lib/uploadContext', () => ({
+  useUploadContext: () => ({
+    uploads: [],
+    trayCollapsed: false,
+    setTrayCollapsed: vi.fn(),
+    activityPanelOpen: false,
+    activityEntries: [],
+    activeUploadCount: 0,
+    hasUnseenFailure: false,
+    toasts: [],
+    dismissToast: vi.fn(),
+    enqueueUpload: vi.fn(),
+    enqueueOfflineUpload: vi.fn(),
+    dismissTray: vi.fn(),
+    openActivityPanel: vi.fn(),
+    closeActivityPanel: vi.fn(),
+    onPause: vi.fn(),
+    onResume: vi.fn(),
+    onCancel: vi.fn(),
+    onRetry: vi.fn(),
+    onReplace: vi.fn(),
+    onKeepBoth: vi.fn(),
+    onPauseAll: vi.fn(),
+    onResumeAll: vi.fn(),
+    onCancelAll: vi.fn(),
+    onRetryAllFailed: vi.fn(),
+    onSettled: vi.fn(() => () => {}),
+  }),
 }));
 
 const Overview = (await import('@/pages/Overview')).default;
@@ -53,6 +86,8 @@ const ADMIN: CurrentUser = {
   maxUploadBytes: null,
   softQuotaBytes: null,
   previewMaxBytes: 25 * 1024 * 1024,
+  memberNearQuotaPercent: 85,
+  maintenanceMode: false,
 };
 
 function member(overrides: Partial<HouseholdMember> = {}): HouseholdMember {
@@ -85,9 +120,57 @@ function account(overrides: Partial<PoolAccount> = {}): PoolAccount {
     pausedAt: null,
     reserveBytes: null,
     linkedAt: '2026-07-01T10:00:00.000Z',
+    eolAt: null,
     filesWithCopyHere: 4,
     storedBytes: 8 * GIB,
     ...overrides,
+  };
+}
+
+/**
+ * A pool report, for the tests that need one. Built from a partial so each test states only the part it is
+ * about — the other two sections are present but uninteresting, which is also their real shape most of the
+ * time (`@/types/pool`).
+ */
+function poolReport(options: {
+  allocation?: Partial<PoolReport['allocation']>;
+  headroom?: Partial<PoolReport['headroom']>;
+  consentScreen?: Partial<PoolReport['consentScreen']>;
+  alerts?: Partial<PoolReport['alerts']>;
+} = {}): PoolReport {
+  return {
+    allocation: {
+      capacityBytes: 100 * GIB,
+      usableFreeBytes: 50 * GIB,
+      promisedBytes: 10 * GIB,
+      usedBytes: 5 * GIB,
+      members: 1,
+      promisedPercent: 10,
+      warnAtPercent: 100,
+      state: 'ok',
+      ...options.allocation,
+    },
+    headroom: {
+      householdReserveBytes: 5 * GIB,
+      overriddenAccounts: 0,
+      reservedBytes: 5 * GIB,
+      accountsWithRoom: 2,
+      replicaCount: 2,
+      pausedAccounts: 0,
+      ...options.headroom,
+    },
+    consentScreen: {
+      suspiciousGrants: 0,
+      affectedAccounts: 0,
+      likelyTesting: false,
+      shortestLifetimeDays: null,
+      ...options.consentScreen,
+    },
+    alerts: {
+      accountNearFullPercent: 90,
+      underReplicatedWarnCount: 0,
+      ...options.alerts,
+    },
   };
 }
 
@@ -96,6 +179,8 @@ async function renderOverview(options: {
   accounts?: PoolAccount[];
   underReplicatedFiles?: number;
   unrecoverableFiles?: number;
+  /** Omitted means the endpoint failed, which every existing assertion here is written against. */
+  report?: PoolReport;
 }) {
   listMembers.mockResolvedValue(options.members ?? [member()]);
   listAccounts.mockResolvedValue(options.accounts ?? [account()]);
@@ -103,6 +188,7 @@ async function renderOverview(options: {
     underReplicatedFiles: options.underReplicatedFiles ?? 0,
     unrecoverableFiles: options.unrecoverableFiles ?? 0,
   });
+  if (options.report) getPoolReport.mockResolvedValue(options.report);
 
   render(
     <MemoryRouter initialEntries={['/overview']}>
@@ -119,6 +205,11 @@ beforeEach(() => {
   listMembers.mockReset();
   listAccounts.mockReset();
   getPoolHealth.mockReset();
+  // Rejecting is the baseline, and it is the case worth defaulting to: the page has to keep working from its
+  // own arithmetic when the pool summary is unavailable, and every assertion written before this endpoint
+  // existed is about a figure it computes for itself. Tests that need the report resolve it explicitly.
+  getPoolReport.mockReset();
+  getPoolReport.mockRejectedValue(new Error('not available in this test'));
 });
 
 describe('the pool block', () => {
@@ -223,5 +314,109 @@ describe('the accounts summary', () => {
     const manage = await screen.findByRole('link', { name: /Manage accounts/ });
     expect(manage.getAttribute('href')).toBe('/accounts');
     expect(screen.getByRole('link', { name: /Manage members/ }).getAttribute('href')).toBe('/members');
+  });
+});
+
+// ── Added with the pool report (Design.md §4.12) ────────────────────────────────────────────────────
+//
+// Two banners the page could not previously raise, both of which come from the server because the browser
+// has no way to know the household's policy or the pool's grant history.
+
+// §4.4 has always permitted promising members more than the pool holds, and this page has always said so
+// *once it had happened*. What was missing is the half that makes it a guardrail rather than an epitaph: a
+// threshold, set by the admin, that speaks on the way there.
+describe('the allocation guardrail', () => {
+  it('warns before the line is crossed, and names the threshold it is measuring against', async () => {
+    await renderOverview({
+      report: poolReport({ allocation: { state: 'warning', promisedPercent: 85, warnAtPercent: 80 } }),
+    });
+
+    expect(await screen.findByText(/85% of the pool has been promised/)).toBeTruthy();
+    expect(screen.getByText(/past the 80% you asked to be warned at/)).toBeTruthy();
+    // The tier has to be distinguishable in words, not only by tone — Screen 9's universal rules.
+    expect(screen.getByRole('radio', { name: 'Nearly allocated' })).toBeTruthy();
+  });
+
+  it('says nothing yet is wrong, because nothing is', async () => {
+    await renderOverview({
+      report: poolReport({ allocation: { state: 'warning', promisedPercent: 85, warnAtPercent: 80 } }),
+    });
+
+    expect(await screen.findByText(/Nothing is\s+wrong yet/)).toBeTruthy();
+  });
+
+  it('keeps the plain over-allocation caution when the report is unavailable', async () => {
+    // The whole page has to survive this endpoint failing: it only sharpens figures already computed here.
+    await renderOverview({
+      accounts: [account({ totalBytes: 10 * GIB, usedBytes: 1 * GIB })],
+      members: [member({ quotaBytes: 30 * GIB })],
+    });
+
+    expect(await screen.findByText(/more has been promised to members than the pool provides/)).toBeTruthy();
+    expect(screen.getByRole('radio', { name: 'Over-allocated' })).toBeTruthy();
+  });
+
+  it('raises neither banner when allocation is comfortable', async () => {
+    await renderOverview({ report: poolReport({ allocation: { state: 'ok', promisedPercent: 10 } }) });
+
+    await screen.findByText('Total capacity');
+    expect(screen.queryByText(/has been promised/)).toBeNull();
+    expect(screen.getByRole('radio', { name: 'Allocation' })).toBeTruthy();
+  });
+});
+
+// Architecture.md §9 calls the OAuth consent screen's publishing status "the single most consequential
+// setting on this list" and says plainly that nothing in the app can detect or compensate for it. The app
+// cannot read the setting — it can read the signature, and this is the banner that does.
+describe('the consent-screen heuristic', () => {
+  it('names the setting to go and check, and shows the evidence', async () => {
+    await renderOverview({
+      report: poolReport({
+        consentScreen: {
+          likelyTesting: true,
+          affectedAccounts: 3,
+          suspiciousGrants: 4,
+          shortestLifetimeDays: 6.8,
+        },
+      }),
+    });
+
+    const banner = await screen.findByText(/keep lapsing about a week after they are granted/);
+    // The evidence, so the admin can judge the heuristic rather than take its word.
+    expect(banner.textContent).toContain('3 Drives');
+    expect(banner.textContent).toContain('6.8 days');
+    // The remedy, and the warning against the one that looks like a remedy and is not.
+    expect(banner.textContent).toContain('Testing');
+    expect(banner.textContent).toContain('reconnecting Drives will not fix it');
+  });
+
+  // A grant lapsing once, on one Drive, is genuinely ambiguous — an owner may simply have revoked access
+  // from their own Google settings. The server requires two distinct Drives before it says anything.
+  it('stays quiet when the server has not made up its mind', async () => {
+    await renderOverview({
+      report: poolReport({
+        consentScreen: { likelyTesting: false, affectedAccounts: 1, suspiciousGrants: 1, shortestLifetimeDays: 7 },
+      }),
+    });
+
+    await screen.findByText('Total capacity');
+    expect(screen.queryByText(/keep lapsing about a week/)).toBeNull();
+  });
+
+  // Placed with the pipeline issues rather than among the per-Drive ones, because it is the likely *cause*
+  // of those: an admin who reconnects five Drives without being told this will be doing it again next week.
+  it('is stated above the lapsed Drives it explains', async () => {
+    await renderOverview({
+      accounts: [account({ googleEmail: 'lapsed@example.com', status: 'expired' })],
+      report: poolReport({
+        consentScreen: { likelyTesting: true, affectedAccounts: 2, suspiciousGrants: 2, shortestLifetimeDays: 7 },
+      }),
+    });
+
+    const text = (await screen.findByRole('heading', { name: 'Needs attention' })).closest(
+      '.pv-overview__section',
+    ) as HTMLElement;
+    const body = text.textContent ?? '';
+    expect(body.indexOf('keep lapsing about a week')).toBeLessThan(body.indexOf('lost its Drive access'));
   });
 });

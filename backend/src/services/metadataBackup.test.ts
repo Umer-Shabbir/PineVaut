@@ -82,8 +82,10 @@ beforeAll(async () => {
     .returning({ id: nodes.id });
   fileId = file.id;
 
+  const { dataKeyFor } = await import('@/services/userKeys');
+  const userKey = await dataKeyFor(realId);
   const chunkId = randomUUID();
-  const sealed = sealChunk(chunkId, Buffer.alloc(1024, 3));
+  const sealed = sealChunk(userKey, chunkId, Buffer.alloc(1024, 3));
   chunkNonce = sealed.nonce;
   await db.insert(chunks).values({
     id: chunkId,
@@ -92,7 +94,6 @@ beforeAll(async () => {
     sizeBytes: sealed.sizeBytes,
     nonce: sealed.nonce,
     checksum: sealed.checksum,
-    keyId: sealed.keyId,
   });
 
   await db.update(users).set({ quotaBytes: ONE_GIB }).where(eq(users.id, realId));
@@ -107,11 +108,17 @@ describe('buildMetadataDump', () => {
   it('carries the things that exist nowhere else', async () => {
     const dump = await backup.buildMetadataDump();
 
-    const chunk = (dump.tables.chunks as { nonce: string; keyId: string }[]).find((c) => c.nonce === chunkNonce);
-    // The IV and the key label. Without these the ciphertext on Drive is unopenable even with the master key
-    // — which is the sentence this whole feature exists because of.
+    const chunk = (dump.tables.chunks as { nonce: string }[]).find((c) => c.nonce === chunkNonce);
+    // The IV. Without it the ciphertext on Drive is unopenable even with the owning member's data key
+    // unsealed — which is the sentence this whole feature exists because of.
     expect(chunk).toBeDefined();
-    expect(chunk?.keyId).toBeTruthy();
+
+    // The member's own sealed data key. Without it there is no key to derive a chunk's key from at all,
+    // even with the master key and every chunk row intact (ARCHITECTURE.md §6 "Per-user data keys") —
+    // this table carrying that column is what makes a metadata-only restore able to decrypt anything.
+    const user = (dump.tables.users as { id: string; dataKeySealed: string }[]).find((u) => u.id === ownerId);
+    expect(user?.dataKeySealed).toBeTruthy();
+
     expect(dump.format).toBe(backup.DUMP_FORMAT);
     expect(dump.counts.chunks).toBeGreaterThan(0);
   });

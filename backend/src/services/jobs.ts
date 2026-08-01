@@ -145,7 +145,7 @@ export async function listAllJobs(filter?: JobStatusFilter, limit = 100): Promis
  * from anything the failed attempt was holding — which is also why "retry" for them means "measure again and
  * carry on", not "replay".
  */
-function retryability(type: string, status: string): string | null {
+export function retryability(type: string, status: string): string | null {
   if (status !== 'failed') return 'Only a job that has failed can be retried.';
   if (type === 'upload') return 'Nothing was stored, so there is nothing to retry. The member can upload the file again.';
   if (type === 'copy') return 'Nothing was stored, so there is nothing to retry. The copy can be started again from the file.';

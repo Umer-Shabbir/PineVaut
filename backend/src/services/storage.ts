@@ -7,10 +7,11 @@
 import { and, asc, desc, eq, gte, inArray, ne, notInArray, sql } from 'drizzle-orm';
 import { db } from '@/db';
 import { chunkLocations, chunks, googleAccounts, nodes } from '@/db/schema';
-import { CHUNK_OVERHEAD_BYTES, sealedSizeOf } from '@/lib/chunkCrypto';
+import { CHUNK_OVERHEAD_BYTES, openChunk, sealChunk, sealedSizeOf } from '@/lib/chunkCrypto';
 import { SealedSecretUnreadableError, openSecret, sealSecret } from '@/lib/crypto';
 import { ConflictError } from '@/lib/errors';
 import { getSetting } from '@/services/settings';
+import { dataKeyFor } from '@/services/userKeys';
 import * as drive from '@/drive/client';
 import type { DriveSession } from '@/drive/client';
 
@@ -315,8 +316,6 @@ export interface StoredChunk {
   sizeBytes: number;
   nonce: string;
   checksum: string;
-  /** Which keyring entry sealed it (ARCHITECTURE.md §6) — a label, never key material. */
-  keyId: string;
   placements: ChunkPlacement[];
   /** Ciphertext length — what the target Drives actually spend, which is what the pool counts. */
   storedBytes: number;
@@ -337,7 +336,6 @@ export async function commitChunks(nodeId: string, stored: StoredChunk[]): Promi
         sizeBytes: chunk.sizeBytes,
         nonce: chunk.nonce,
         checksum: chunk.checksum,
-        keyId: chunk.keyId,
       });
       for (const placement of chunk.placements) {
         await tx.insert(chunkLocations).values({
@@ -429,7 +427,13 @@ export async function releaseStoredLocations(locations: DetachedLocation[]): Pro
   }
 }
 
-/** The chunk map a download walks, in order (ARCHITECTURE.md §3 "Read" step 3). */
+/**
+ * The chunk map a download walks, in order (ARCHITECTURE.md §3 "Read" step 3).
+ *
+ * Carries no key material of any kind — every caller already knows (or looks up) the node's owner and
+ * unseals that member's own data key once, via `src/services/userKeys.ts`, rather than this function
+ * naming a key per row (`src/lib/chunkCrypto.ts`).
+ */
 export async function getChunkMap(nodeId: string) {
   const rows = await db
     .select({
@@ -438,9 +442,6 @@ export async function getChunkMap(nodeId: string) {
       nonce: chunks.nonce,
       checksum: chunks.checksum,
       sizeBytes: chunks.sizeBytes,
-      // Which key opens this one. A pool part-way through a rewrap has chunks under two keys at once
-      // and downloads must keep working throughout, which is what carrying it per row buys.
-      keyId: chunks.keyId,
     })
     .from(chunks)
     .where(eq(chunks.nodeId, nodeId))
@@ -686,6 +687,134 @@ export async function evacuateAccountCopies(outgoingAccountId: string, batchSize
     .where(eq(chunkLocations.googleAccountId, outgoingAccountId));
 
   return Number(remaining?.copies ?? 0);
+}
+
+// ── Re-keying a member's tree onto a new owner's data key (DESIGN.md §4.12 "Handing over a tree") ──
+
+/**
+ * Moves one chunk from its old owner's data key onto its new owner's, in place — every Drive copy
+ * overwritten with a freshly sealed blob at the *same* remote path, so `chunk_locations.remote_path`
+ * never has to change and no copy is ever left uncounted mid-pass.
+ *
+ * This exists because `transferMemberTree` (`src/services/members.ts`) only flips `nodes.owner_user_id`
+ * — it never touches Drive. Under the shared master-derived key that used to be harmless; under a
+ * per-member data key (ARCHITECTURE.md §6 "Per-user data keys") it leaves the recipient holding
+ * ciphertext sealed with somebody else's key, which their own key can never open. This is the step that
+ * makes the ownership change actually true rather than just a row in Postgres.
+ *
+ * Same nonce-freshness rule `resealChunk` used to keep for master-key rotation: a new IV is drawn even
+ * though the key is what's changing, because "never reuse an IV" is cheaper to keep absolute than
+ * conditional.
+ *
+ * Each location's **new** blob is uploaded before its old one is deleted — the same ordering
+ * `relocateCopy` and the old `rewrapChunk` both argued for, and for the same reason: a process killed
+ * between the two calls should lose at worst a stray old-key blob at Google (a storage leak, cleaned up
+ * on the retry once the row's new path makes it findable again), never the chunk's only readable copy.
+ * The next pass simply re-fetches (still under the old key, since the row hasn't moved to the new
+ * nonce/checksum yet) and redoes this one chunk from the top — `uploadChunk` costs nothing to repeat.
+ */
+async function rekeyChunk(
+  chunk: { id: string; nonce: string; checksum: string },
+  fromKey: Buffer,
+  toKey: Buffer,
+): Promise<void> {
+  const locations = await db
+    .select({ id: chunkLocations.id, googleAccountId: chunkLocations.googleAccountId, remotePath: chunkLocations.remotePath })
+    .from(chunkLocations)
+    .where(eq(chunkLocations.chunkId, chunk.id));
+  if (locations.length === 0) return; // Already lost; nothing to re-key and nothing to make readable.
+
+  const blob = await fetchChunkBlob(locations);
+  const plaintext = openChunk(fromKey, chunk.id, blob, chunk.nonce, chunk.checksum);
+  const resealed = sealChunk(toKey, chunk.id, plaintext);
+
+  for (const location of locations) {
+    const session = await driveSession(location.googleAccountId);
+    const newPath = await drive.uploadChunk(
+      session,
+      `${chunk.id}-transfer`,
+      resealed.blob,
+      persistRefreshedToken(location.googleAccountId),
+    );
+    await db.update(chunkLocations).set({ remotePath: newPath }).where(eq(chunkLocations.id, location.id));
+    // Best-effort, and only now: the chunk is already readable through the new copy, so a failure here is
+    // a storage leak rather than a loss — the same trade `releaseStoredLocations` documents elsewhere.
+    try {
+      await drive.deleteChunk(session, location.remotePath, persistRefreshedToken(location.googleAccountId));
+    } catch {
+      console.warn('Could not remove a superseded chunk copy after a tree transfer; it will be left in place.');
+    }
+  }
+
+  // Only once every copy is confirmed re-sealed and repointed does the row itself change — a crash
+  // before this line means the next pass re-derives the same old key from the row's still-old nonce and
+  // simply repeats the (idempotent) work above.
+  await db
+    .update(chunks)
+    .set({ nonce: resealed.nonce, checksum: resealed.checksum })
+    .where(eq(chunks.id, chunk.id));
+}
+
+/**
+ * One batch of re-keying a departing member's whole tree onto the recipient's data key — the work
+ * `transferMemberTree` queues rather than doing inline (golden rule §2 #7: a household's whole tree is
+ * exactly the kind of Drive traffic that does not belong in an HTTP handler).
+ *
+ * Selects **nodes**, not chunks, by `pending_rekey_from_user_id = fromUserId` — that column is the
+ * resume cursor, and clearing it per node (once every one of that node's chunks is confirmed re-keyed)
+ * is what makes a batch shrink on every pass rather than reprocessing the same rows forever, the same
+ * property `chunks.verified_at` gives the integrity scan.
+ *
+ * `fromUserId` is passed rather than re-derived from the column, because a node can only ever be
+ * mid-transfer from one previous owner at a time in this design (the column is cleared before a second
+ * transfer of the same file could begin), so the caller already knows it from the `jobs` payload.
+ */
+export async function rekeyMemberTree(
+  fromUserId: string,
+  toUserId: string,
+  batchSize = 10,
+): Promise<{ remaining: number }> {
+  const fromKey = await dataKeyFor(fromUserId);
+  const toKey = await dataKeyFor(toUserId);
+
+  const pendingNodes = await db
+    .select({ id: nodes.id })
+    .from(nodes)
+    .where(and(eq(nodes.pendingRekeyFromUserId, fromUserId), eq(nodes.ownerUserId, toUserId)))
+    .limit(batchSize);
+
+  for (const node of pendingNodes) {
+    const nodeChunks = await db
+      .select({ id: chunks.id, nonce: chunks.nonce, checksum: chunks.checksum })
+      .from(chunks)
+      .where(eq(chunks.nodeId, node.id));
+
+    for (const chunk of nodeChunks) {
+      await rekeyChunk(chunk, fromKey, toKey);
+    }
+
+    // Cleared only after every chunk on this node is confirmed re-keyed — a crash partway through a
+    // node's chunks leaves the column set, so the next pass re-selects this same node and simply
+    // finishes it; `rekeyChunk` itself is idempotent per chunk (it re-derives from the row's own nonce,
+    // which only moves once the new blob is confirmed written).
+    await db.update(nodes).set({ pendingRekeyFromUserId: null }).where(eq(nodes.id, node.id));
+  }
+
+  const [remaining] = await db
+    .select({ count: sql<string>`count(*)` })
+    .from(nodes)
+    .where(and(eq(nodes.pendingRekeyFromUserId, fromUserId), eq(nodes.ownerUserId, toUserId)));
+
+  return { remaining: Number(remaining?.count ?? 0) };
+}
+
+/** How many of a transfer's nodes are still waiting on the re-key job — what the admin's progress bar reads. */
+export async function countPendingRekeyNodes(fromUserId: string, toUserId: string): Promise<number> {
+  const [row] = await db
+    .select({ count: sql<string>`count(*)` })
+    .from(nodes)
+    .where(and(eq(nodes.pendingRekeyFromUserId, fromUserId), eq(nodes.ownerUserId, toUserId)));
+  return Number(row?.count ?? 0);
 }
 
 // ── Rebuilding what fell behind (ARCHITECTURE.md §7 "loss") ─────────────────

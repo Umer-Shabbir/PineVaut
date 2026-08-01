@@ -20,6 +20,7 @@ import type { NodeCopyJobData } from '@/jobs/queue';
 import { loadCopySource } from '@/services/nodeCopy';
 import * as storage from '@/services/storage';
 import * as uploadService from '@/services/upload';
+import { dataKeyFor } from '@/services/userKeys';
 
 export async function processNodeCopy(data: NodeCopyJobData): Promise<void> {
   const { sourceNodeId, targetNodeId, jobId, ownerUserId } = data;
@@ -43,14 +44,19 @@ export async function processNodeCopy(data: NodeCopyJobData): Promise<void> {
     await uploadService.markUploadActive(jobId, 0);
     const stored: storage.StoredChunk[] = [];
 
+    // A copy never changes hands (the destination is always the same member's own tree), so the
+    // source's and the target's owner are the same person and one unsealed key opens and reseals
+    // every chunk below.
+    const userKey = await dataKeyFor(ownerUserId);
+
     for (const [position, chunk] of chunkMap.entries()) {
       const blob = await storage.fetchChunkBlob(chunk.locations);
-      const plaintext = openChunk(chunk.id, chunk.keyId, blob, chunk.nonce, chunk.checksum);
+      const plaintext = openChunk(userKey, chunk.id, blob, chunk.nonce, chunk.checksum);
 
       // A fresh id, because it is the salt the new copy's key is derived from — reusing the source's
       // would give the two files one key, which is the property §6 spends its whole design avoiding.
       const chunkId = randomUUID();
-      const sealed = sealChunk(chunkId, plaintext);
+      const sealed = sealChunk(userKey, chunkId, plaintext);
       const placements = await storage.placeChunk(chunkId, sealed.blob);
       placed.push(...placements);
 
@@ -63,7 +69,6 @@ export async function processNodeCopy(data: NodeCopyJobData): Promise<void> {
         sizeBytes: sealed.sizeBytes,
         nonce: sealed.nonce,
         checksum: sealed.checksum,
-        keyId: sealed.keyId,
         placements,
         storedBytes: sealed.blob.length,
       });

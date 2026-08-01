@@ -93,6 +93,17 @@ export function setAccountReserve(id: string, reserveBytes: number | null): Prom
 }
 
 /**
+ * Sets or clears this Drive's planned end of life.
+ *
+ * `null` clears it. Setting a date changes nothing about placement or access on its own — it only tells
+ * the scheduled maintenance when to start emptying this Drive ahead of the date, the same evacuation
+ * {@link removeAccount} runs on demand.
+ */
+export function setAccountEol(id: string, eolAt: string | null): Promise<PoolAccount> {
+  return api.patch<{ account: PoolAccount }>(`/accounts/${id}/eol`, { eolAt }).then((res) => res.account);
+}
+
+/**
  * Evens out how full the pooled Drives are, by moving copies from the fullest to the emptiest.
  *
  * Measured in *fill percentage*, not bytes: a 15 GB Drive and a 2 TB Drive holding the same number of bytes

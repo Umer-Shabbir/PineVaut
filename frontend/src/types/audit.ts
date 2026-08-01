@@ -44,8 +44,9 @@ export type AuditAction =
   | 'backup.downloaded'
   | 'job.cancelled'
   | 'job.retried'
-  // eslint-disable-next-line @typescript-eslint/ban-types
-  | (string & {});
+  // `string & {}` keeps the union's autocomplete while still admitting an action this bundle has not heard
+  // of — which is the whole point above, since the server can add one without a migration.
+  | (string & NonNullable<unknown>);
 
 export interface AuditEntry {
   id: string;

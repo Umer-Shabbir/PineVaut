@@ -16,6 +16,7 @@ import { spaces, user, userPreferences, users } from '@/db/schema';
 import { BadRequestError } from '@/lib/errors';
 import { PREFERENCE_KEYS } from '@/services/preferenceRegistry';
 import { listPreferences, resetPreference, updatePreferences } from '@/services/preferences';
+import { generateSealedDataKey } from '@/services/userKeys';
 
 /**
  * The storage half. Integration against the same Neon branch every other service test uses, one file at a
@@ -36,7 +37,7 @@ describe('stored preferences', () => {
         email: `${id}@pinevault.test`,
         emailVerified: false,
       });
-      await db.insert(users).values({ id, role: 'member', quotaBytes: 1024 ** 3 });
+      await db.insert(users).values({ id, role: 'member', quotaBytes: 1024 ** 3, dataKeySealed: generateSealedDataKey() });
     }
     const [own] = await db.insert(spaces).values({ ownerUserId: memberId, name: 'Prefs test' }).returning();
     const [other] = await db

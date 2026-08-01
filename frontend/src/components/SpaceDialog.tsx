@@ -139,8 +139,8 @@ export function SpaceDialog({
             />
             <p className="pv-space-dialog__hint">
               {capped
-                ? 'Uploads into this space stop at this amount, even if your overall allowance has room.'
-                : `No limit of its own — this space can use whatever is left of your ${formatBytes(quotaBytes)} allowance.`}
+                ? 'Uploads into this space stop at this amount.'
+                : 'No limit of its own — this space can use whatever it needs.'}
             </p>
           </div>
 
@@ -171,8 +171,7 @@ export function SpaceDialog({
 
               {overPromises && (
                 <FormBanner tone="danger">
-                  You have {formatBytes(unclaimedBytes)} left to set aside. Lower another space first, or ask
-                  your admin for a bigger allowance.
+                  Lower another space first, or ask your admin to set this one aside.
                 </FormBanner>
               )}
 
@@ -181,12 +180,6 @@ export function SpaceDialog({
                   This space already holds {formatBytes(space.usedBytes)}. Remove some files before setting a
                   smaller limit.
                 </FormBanner>
-              )}
-
-              {!overPromises && !belowUsage && (
-                <p className="pv-space-dialog__hint">
-                  {formatBytes(unclaimedBytes)} of your allowance is not yet set aside for any space.
-                </p>
               )}
             </>
           )}

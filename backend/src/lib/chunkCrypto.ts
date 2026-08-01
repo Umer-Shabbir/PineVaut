@@ -3,32 +3,30 @@
 // tokens: that one uses the master key directly on short strings, this one derives a fresh key per
 // chunk and streams megabytes.
 //
-// Where the key comes from (AGENTS.md §2 #6, #9):
-//   - The master keys are read from the environment, never from a column (src/lib/keyring.ts).
-//   - Each chunk's key is derived from one of them with HKDF-SHA256, salted with that chunk's own id.
-//     No per-chunk key is ever written down, so there is nothing sitting beside the ciphertext to
-//     steal — losing the database still leaves every chunk on Drive unreadable, and two chunks
-//     never share a key even though they share one master.
+// Where the key comes from (ARCHITECTURE.md §6 "Per-user data keys", AGENTS.md §2 #6, #9):
+//   - Each member has their own data key, generated once at signup and sealed under the master key in
+//     `users.data_key_sealed` (src/lib/crypto.ts, src/auth/index.ts). It is unsealed here only, in
+//     memory, for the duration of one operation — callers pass the raw key in, never the sealed form.
+//   - Each chunk's key is derived from its owner's data key with HKDF-SHA256, salted with that chunk's
+//     own id. No per-chunk key is ever written down, so two chunks never share a key even though they
+//     share one member's key, and a chunk cannot be opened by naming the wrong owner's key.
 //   - HKDF and AES-256-GCM are both stock Node `crypto`. Nothing here is homemade.
 //
 // What lands on Drive is `authTag(16) || ciphertext`. The IV is not in the blob: it lives in
 // `chunks.nonce`, which ARCHITECTURE.md §4 already reserves for it. A blob is therefore useless on
-// its own — reading a chunk back needs the master key *and* the row, which is the property that
-// makes a leaked Drive token (or Google itself) a non-event.
+// its own — reading a chunk back needs its owner's data key *and* the row.
 //
-// *Which* master key is the third thing a row carries, since rotation: `chunks.key_id` names the
-// keyring entry this chunk's key was derived from (ARCHITECTURE.md §6 "Rotating the master key"). It
-// is a label, not key material, and it is what lets a rewrap walk the pool a batch at a time and be
-// interrupted without losing its place.
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
-import { ACTIVE_KEY_ID, deriveKey } from '@/lib/keyring';
+// Keys do not rotate (decided with the user, 2026-08-01): a member's data key is generated once and
+// used for the rest of that member's time in the household. There is deliberately no per-chunk key
+// label any more — see the note on `MASTER_ENCRYPTION_KEYS_RETIRED` in src/lib/keyring.ts, which still
+// exists for the Google-token layer but has no equivalent here.
+import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto';
 
 const ALGORITHM = 'aes-256-gcm';
 const IV_BYTES = 12; // 96-bit nonce — the size GCM is specified for.
 const TAG_BYTES = 16;
+const KEY_BYTES = 32;
 
-// Bumping this label re-keys every future chunk without touching any existing one, since the label
-// is an input to the derivation rather than something stored.
 const HKDF_INFO = 'pinevault:chunk:v1';
 
 /**
@@ -61,13 +59,14 @@ export function sealedSizeOf(plaintextBytes: number): number {
 }
 
 /**
- * This chunk's key: HKDF from the named keyring entry, salted with the chunk's own id.
+ * This chunk's key: HKDF from the owning member's own data key, salted with the chunk's own id.
  *
- * The salt is why two chunks never share a key despite sharing one master, and why the key can be
- * re-derived from nothing but the row and the environment — there is no key column to lose.
+ * The salt is why two chunks never share a key despite sharing one member's key, and why the key can
+ * be re-derived from nothing but the row and the caller-supplied member key — there is no per-chunk
+ * key column to lose.
  */
-function deriveChunkKey(keyId: string, chunkId: string): Buffer {
-  return deriveKey(keyId, Buffer.from(chunkId, 'utf8'), HKDF_INFO);
+function deriveChunkKey(userKey: Buffer, chunkId: string): Buffer {
+  return Buffer.from(hkdfSync('sha256', userKey, Buffer.from(chunkId, 'utf8'), HKDF_INFO, KEY_BYTES));
 }
 
 export interface SealedChunk {
@@ -79,14 +78,12 @@ export interface SealedChunk {
   checksum: string;
   /** Plaintext length — belongs in `chunks.size_bytes`. */
   sizeBytes: number;
-  /** Which keyring entry opened it — belongs in `chunks.key_id`. A label, never key material. */
-  keyId: string;
 }
 
-/** Seals under the active key. Everything written from now on carries {@link ACTIVE_KEY_ID}. */
-export function sealChunk(chunkId: string, plaintext: Buffer): SealedChunk {
+/** Seals a chunk under its owner's data key. `userKey` is the raw, unsealed 32-byte key. */
+export function sealChunk(userKey: Buffer, chunkId: string, plaintext: Buffer): SealedChunk {
   const iv = randomBytes(IV_BYTES);
-  const cipher = createCipheriv(ALGORITHM, deriveChunkKey(ACTIVE_KEY_ID, chunkId), iv);
+  const cipher = createCipheriv(ALGORITHM, deriveChunkKey(userKey, chunkId), iv);
   const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
 
   return {
@@ -94,7 +91,6 @@ export function sealChunk(chunkId: string, plaintext: Buffer): SealedChunk {
     nonce: iv.toString('base64'),
     checksum: createHash('sha256').update(plaintext).digest('hex'),
     sizeBytes: plaintext.length,
-    keyId: ACTIVE_KEY_ID,
   };
 }
 
@@ -104,12 +100,14 @@ export function sealChunk(chunkId: string, plaintext: Buffer): SealedChunk {
  * against the wrong row. A download that can't prove it has the original must fail (AGENTS.md §12
  * "fail safe") — half a file, silently, is worse than an error.
  *
- * `keyId` comes from the chunk's own row, so a pool part-way through a rewrap reads correctly with no
- * special case: each chunk names the key that opens it.
+ * `userKey` must be the same owning member's data key `sealChunk` was called with — there is nothing
+ * in the row itself that says whose key opens it, because a chunk only ever belongs to one node and a
+ * node only ever belongs to one member (enforced by every caller resolving the key via the node's
+ * owner, never taking one on trust from elsewhere).
  */
 export function openChunk(
+  userKey: Buffer,
   chunkId: string,
-  keyId: string,
   blob: Buffer,
   nonce: string,
   expectedChecksum: string,
@@ -119,7 +117,7 @@ export function openChunk(
   const authTag = blob.subarray(0, TAG_BYTES);
   const ciphertext = blob.subarray(TAG_BYTES);
 
-  const decipher = createDecipheriv(ALGORITHM, deriveChunkKey(keyId, chunkId), Buffer.from(nonce, 'base64'));
+  const decipher = createDecipheriv(ALGORITHM, deriveChunkKey(userKey, chunkId), Buffer.from(nonce, 'base64'));
   decipher.setAuthTag(authTag);
   const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
 
@@ -127,16 +125,4 @@ export function openChunk(
   if (checksum !== expectedChecksum) throw new Error('Chunk failed its integrity check.');
 
   return plaintext;
-}
-
-/**
- * Re-seals an already-encrypted chunk under the active key, without ever writing the plaintext
- * anywhere — the one operation `key-rewrap` needs (`src/services/keyRotation.ts`).
- *
- * The nonce is regenerated rather than reused. Reusing an IV under a *different* key is not the
- * catastrophe it is under the same key, but there is no reason to and a fresh one costs 12 bytes of
- * randomness, so this keeps the "never reuse an IV" rule absolute rather than conditional.
- */
-export function resealChunk(chunkId: string, fromKeyId: string, blob: Buffer, nonce: string, checksum: string): SealedChunk {
-  return sealChunk(chunkId, openChunk(chunkId, fromKeyId, blob, nonce, checksum));
 }

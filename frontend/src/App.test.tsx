@@ -1,11 +1,12 @@
-// Covers the two route gates in App.tsx — `AGENTS.md` §12 puts authorization checks first among the
-// places bugs are dangerous, and these are the browser-side halves of two of them.
+// Covers the route gates in App.tsx — `AGENTS.md` §12 puts authorization checks first among the places
+// bugs are dangerous, and these are the browser-side halves of them.
 //
-// Both mirror a real server-side gate rather than being it: `requireAdmin` refuses admin routes
-// (backend/src/auth/middleware.ts) and `requireSession` refuses every route but `/api/me` while
-// `must_change_password` is set. So a bypass here leaks no data. What it *would* do is show a member an
-// admin screen full of empty states, or let someone holding a password an admin read out to them wander
-// the app without replacing it — which is the promise Screens.md Screen 13 makes on the admin's behalf.
+// Every one mirrors a real server-side gate rather than being it: `requireAdmin` refuses admin routes
+// (backend/src/auth/middleware.ts), and `requireSession` refuses every route but `/api/me` while
+// `must_change_password` or `suspended_at` is set. So a bypass here leaks no data. What it *would* do is show
+// a member an admin screen full of empty states, let someone holding a password an admin read out to them
+// wander the app without replacing it — the promise Screens.md Screen 13 makes on the admin's behalf — or
+// leave a suspended member staring at a blank app with nothing saying why.
 //
 // The protected pages are stubbed to markers: this is a test about which route renders, not about what
 // those pages fetch. `@/api/me` is the one real seam, so `useCurrentUser` runs for real.
@@ -45,6 +46,8 @@ const MEMBER: CurrentUser = {
   maxUploadBytes: null,
   softQuotaBytes: null,
   previewMaxBytes: 25 * 1024 * 1024,
+  memberNearQuotaPercent: 85,
+  maintenanceMode: false,
 };
 
 const ADMIN: CurrentUser = { ...MEMBER, id: 'admin-1', displayName: 'Ada', role: 'admin' };
@@ -145,5 +148,59 @@ describe('the forced password change gate (Screens.md Screen 3)', () => {
 
     await waitFor(() => expect(screen.getByText('FILES PAGE')).toBeTruthy());
     expect(screen.queryByText('Choose your own password')).toBeNull();
+  });
+});
+
+// The fourth dead end (Screens.md Screen 15, Design.md §4.12). Suspension is a session-level gate, so it
+// belongs here beside the password one and is asserted for the same three properties — plus the one that is
+// specific to it: this is the only gate in the app that is nobody's mistake, and the page has to say what has
+// *not* happened to the member's files.
+describe('the suspension gate', () => {
+  const suspended: CurrentUser = { ...MEMBER, suspended: true };
+
+  it('replaces the route they asked for, rather than layering over it', async () => {
+    await renderAt('/files', suspended);
+
+    await waitFor(() => expect(screen.getByText('This account has been suspended')).toBeTruthy());
+    expect(screen.queryByText('FILES PAGE')).toBeNull();
+  });
+
+  it('covers the admin routes too', async () => {
+    await renderAt('/members', { ...ADMIN, suspended: true });
+
+    await waitFor(() => expect(screen.getByText('This account has been suspended')).toBeTruthy());
+    expect(screen.queryByText('MEMBERS PAGE')).toBeNull();
+  });
+
+  // The sentence most easily left out, and the one that decides whether "suspended" reads as a soft delete.
+  it('says their files have not been touched', async () => {
+    await renderAt('/files', suspended);
+
+    await waitFor(() => expect(screen.getByText(/Nothing you have stored has been touched/)).toBeTruthy());
+  });
+
+  // There is nothing the member can do here, so a "try again" would be actively misleading.
+  it('offers signing out and nothing else', async () => {
+    await renderAt('/files', suspended);
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Sign out' })).toBeTruthy());
+    expect(screen.queryByRole('button', { name: /Try again/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Go to your files/i })).toBeNull();
+  });
+
+  // Checked *before* the password gate, mirroring the server's own ordering: sending a suspended member to
+  // Screen 3 would ask them to fix a password that will not help.
+  it('outranks the forced password change', async () => {
+    await renderAt('/files', { ...MEMBER, suspended: true, mustChangePassword: true });
+
+    await waitFor(() => expect(screen.getByText('This account has been suspended')).toBeTruthy());
+    expect(screen.queryByText('Choose your own password')).toBeNull();
+  });
+
+  it('lets an unsuspended member straight through', async () => {
+    await renderAt('/files', MEMBER);
+
+    await waitFor(() => expect(screen.getByText('FILES PAGE')).toBeTruthy());
+    expect(screen.queryByText('This account has been suspended')).toBeNull();
   });
 });

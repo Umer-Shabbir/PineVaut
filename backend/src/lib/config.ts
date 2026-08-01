@@ -132,28 +132,35 @@ export const config = {
   // validated where it's turned into a key, not here (src/lib/keyring.ts).
   masterEncryptionKey: required('MASTER_ENCRYPTION_KEY'),
   /**
-   * Which keyring entry {@link masterEncryptionKey} *is* — the label written into `chunks.key_id` and
-   * onto every newly sealed token (ARCHITECTURE.md §6 "Rotating the master key").
+   * Which keyring entry {@link masterEncryptionKey} *is* — the label written onto every newly sealed
+   * secret this key protects: a pooled Drive's OAuth token, and a member's own data key
+   * (`users.data_key_sealed`, ARCHITECTURE.md §6 "Per-user data keys"). File-chunk content is never
+   * sealed under this key directly and carries no such label — each member's own data key derives
+   * every one of their chunk keys, and that key is generated once at signup and never rotates.
    *
-   * Defaults to `k1`, which is what every deployment that predates rotation was implicitly using and
-   * what migration `0006` backfills the column with. Rotating means: pick a new label, put the old
-   * key under it in `MASTER_ENCRYPTION_KEYS_RETIRED`, set the new key here, then run the rewrap.
+   * Defaults to `k1`, which is what every deployment that predates rotation was implicitly using.
+   * Rotating means: pick a new label, put the old key under it in `MASTER_ENCRYPTION_KEYS_RETIRED`,
+   * set the new key here, then run the `token-rewrap` housekeeping task.
    */
   masterEncryptionKeyId: optional('MASTER_ENCRYPTION_KEY_ID') ?? 'k1',
   /**
    * Keys that no longer seal anything but must still *open* what they sealed, as
    * `label:base64,label:base64`. Empty until the first rotation.
    *
-   * This is the whole reason rotation is possible at all: a per-chunk key is derived from the master
-   * and never stored (§6), so without somewhere to keep the previous master, replacing it makes every
-   * existing file undecryptable the instant it changes. An entry can be dropped once no `chunks.key_id`
-   * names it — which is exactly what the rewrap job's progress figure reports.
+   * This is the whole reason rotation is possible at all for the two secrets it protects — a pooled
+   * Drive's token and a member's own data key — without somewhere to keep the previous master,
+   * replacing it makes both undecryptable the instant it changes. An entry can be dropped once nothing
+   * in `google_accounts` or `users.data_key_sealed` is still labelled with it, which is what
+   * `getRotationStatus` (`src/services/keyRotation.ts`) reports.
    */
   retiredEncryptionKeys: optional('MASTER_ENCRYPTION_KEYS_RETIRED') ?? '',
   // Shared secret the external cron pinger authenticates with (ARCHITECTURE.md §9 — there is no
   // cron product, just a free pinger calling one endpoint). Optional at boot on purpose: a server
   // without it still runs, and src/routes/cron.ts refuses the endpoint rather than leaving it open.
   cronSecret: optional('CRON_SECRET'),
+  // Outgoing alert webhook (src/services/alerts.ts) — Discord/Slack/ntfy-compatible, plain `fetch`, no
+  // new dependency. Optional: a server without it runs exactly as before, just without that channel.
+  alertWebhookUrl: optional('ALERT_WEBHOOK_URL'),
   // Scratch space for in-progress resumable uploads (@tus/file-store). Deliberately local and
   // disposable: on the free tier this disk is wiped on every redeploy (ARCHITECTURE.md §9), which
   // is safe precisely because the job runner moves finished uploads into Drive immediately rather

@@ -40,7 +40,7 @@ vi.mock('@/jobs/queue', () => ({
     'trash-purge',
     'metadata-backup',
     'integrity-scan',
-    'key-rewrap',
+    'token-rewrap',
   ],
 }));
 
@@ -50,6 +50,7 @@ const { openSecret, sealSecret } = await import('@/lib/crypto');
 const { NotFoundError } = await import('@/lib/errors');
 const accountLinks = await import('@/services/accountLinks');
 const { reapStrayTestFixtures, removeTestOwner } = await import('@/lib/testFixtures');
+const { generateSealedDataKey } = await import('@/services/userKeys');
 
 const adminId = `test-${randomUUID()}`;
 const ACCOUNT_EMAIL = 'renewable@pinevault.test';
@@ -84,7 +85,7 @@ beforeAll(async () => {
     email: `${adminId}@pinevault.test`,
     emailVerified: false,
   });
-  await db.insert(users).values({ id: adminId, role: 'admin', quotaBytes: ONE_GIB });
+  await db.insert(users).values({ id: adminId, role: 'admin', quotaBytes: ONE_GIB, dataKeySealed: generateSealedDataKey() });
 });
 
 afterAll(async () => {

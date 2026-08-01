@@ -401,6 +401,193 @@ export const SETTING_DEFINITIONS = {
     min: 15,
     max: 30 * 24 * 60,
   },
+
+  /**
+   * **How long before a Drive's end-of-life date its evacuation actually starts**
+   * (ARCHITECTURE.md §7 "Drive lifecycle", `google_accounts.eol_at`).
+   *
+   * An EOL date on its own is just a fact an admin recorded — nothing moves until housekeeping's
+   * `eol-lifecycle` task decides the date is close enough to act on, and this is the number that
+   * decides "close enough". Long enough that the evacuation this triggers (the same one
+   * `beginAccountRemoval` runs for a manual removal) has time to finish before the deadline even on a
+   * pool with little spare room, since re-replicating a full Drive is real Google traffic spread across
+   * many housekeeping passes; short enough that a household setting an EOL date months out doesn't start
+   * moving bytes long before anyone would expect the Drive to feel any different.
+   *
+   * A single household-wide number rather than a per-Drive lead time, on the same reasoning every other
+   * lead time in this registry uses: it is one more thing an admin would otherwise have to decide per
+   * Drive, and the difference between 10 and 20 days of lead time is not something most households have
+   * an opinion about — they have an opinion about the EOL date itself.
+   */
+  driveEolLeadDays: {
+    group: 'redundancy',
+    label: 'Start emptying a Drive this long before its end-of-life date',
+    help: 'Once a Drive is this close to its end-of-life date, maintenance starts moving its files to other Drives automatically — the same process as a manual removal. The Drive stays in the pool, readable, until every file is safely elsewhere.',
+    unit: 'days',
+    default: 14,
+    min: 1,
+    max: 90,
+  },
+
+  /**
+   * **Whether `/signup` accepts a new registration** (DESIGN.md §8 "`/signup` stays public").
+   *
+   * §8 decided to keep public signup open by default — "it costs nothing to keep" — while noting the
+   * decision was the admin's to revisit, not a permanent fact about the product. This is that reversal,
+   * modelled as a `count` of 0 or 1 rather than a new `SettingUnit` for booleans: every other setting in
+   * this registry is a bounded number, and a fifth unit for one on/off switch would be a second pattern
+   * for something a 0–1 range already expresses exactly.
+   *
+   * Closing it does **not** touch the admin-created-member path (`services/members.ts`) or the invite
+   * flow (§4.7) — both go through a different route entirely and neither is a "self" signup. It also
+   * never demotes or removes anyone already registered; it only stops `POST /api/auth/sign-up/email`
+   * from creating a new account (`auth/index.ts`).
+   */
+  allowSelfSignup: {
+    group: 'members',
+    label: 'Allow signing up without an invite',
+    help: 'Whether the public sign-up page creates a new account. Turning this off does not affect anyone already registered — it only stops new self-service signups. Members added by an admin or an invite link are unaffected either way.',
+    unit: 'count',
+    default: 1,
+    min: 0,
+    max: 1,
+  },
+
+  /**
+   * **Where a Drive's own fullness starts raising a warning on the Overview** (DESIGN.md §4.4, §5 "admin
+   * surfaces are diagnostic"). Was a bare `0.9` in `frontend/src/pages/Overview.tsx`, checked twice —
+   * once to colour a Drive's meter and once to raise the attention-list item — so both had to move
+   * together or the two could disagree about which Drives are "nearly full".
+   *
+   * A percentage of that Drive's own total capacity, not of the pool: two Drives at the same absolute
+   * free space mean different things depending on their size, which is the same argument
+   * `driveReserveBytes` makes in the other direction (bytes, not a percentage, for headroom).
+   */
+  accountNearFullPercent: {
+    group: 'redundancy',
+    label: 'Warn when a Drive is this full',
+    help: "The Overview flags a pooled Drive once it passes this share of its own total capacity. Uploads stop routing to a Drive once it's actually full, regardless of this setting — it only decides when you're told in advance.",
+    unit: 'percent',
+    default: 90,
+    min: 50,
+    max: 99,
+  },
+
+  /**
+   * **Where a member's own usage starts turning their allowance bar amber** (DESIGN.md §4.10
+   * `notifyNearQuota`, `frontend/src/components/QuotaBar.tsx`). Was a bare `0.85` in that component, and
+   * `preferenceRegistry.ts`'s `notifyNearQuota` help text already promised this is "the same point the
+   * allowance bar changes colour" — so moving one without the other would make that sentence false.
+   *
+   * This is the household-wide **default**. A member with `users.soft_quota_bytes` set (DESIGN.md
+   * §4.12's per-member, admin-set warning threshold) is warned at that figure instead, because it is
+   * strictly more specific — one member's own number rather than a share every member is measured
+   * against. Exposed to a member's own browser via `GET /api/me` (`previewMaxBytes` already crosses that
+   * line for the same reason: the client has to decide what colour to draw, and a constant compiled into
+   * the bundle would go stale the moment an admin moved this).
+   */
+  memberNearQuotaPercent: {
+    group: 'members',
+    label: "Warn when a member's allowance is this full",
+    help: "The default point at which a member's usage bar turns amber, for anyone without their own warning threshold set on their account. Advisory only — nothing is ever refused because of it.",
+    unit: 'percent',
+    default: 85,
+    min: 50,
+    max: 99,
+  },
+
+  /**
+   * **How many files down to one copy it takes before the Overview raises a banner about them**
+   * (ARCHITECTURE.md §4 `chunk_locations`, DESIGN.md §4.12 "the eyes").
+   *
+   * Until now any count above zero raised the banner immediately — the same "arrives at the worst
+   * possible moment" shape `allocationWarnPercent` was built to fix on the allocation side, just never
+   * carried over to redundancy. `rebuild-scan` (ARCHITECTURE.md §8) is already working to close the gap
+   * on its own schedule between passes; this is how much of a backlog is tolerated before an admin is
+   * interrupted about it. **0 — the default — keeps today's behaviour**: any gap at all is shown.
+   *
+   * **Deliberately does not touch the unrecoverable-files line.** A file with *no* copy left anywhere is
+   * not "one Drive away from gone", it is already gone — the same distinction `ARCHITECTURE.md` §4 draws
+   * between the two counts, and `storageReport.ts` keeps them in separate columns for. Gating that one
+   * behind a tolerance would let real data loss sit unreported up to the threshold, which is a different
+   * and much worse thing than easing off on an early warning. It also does not change what counts as
+   * under-replicated, only when the Overview speaks up about it — `rebuild-scan` still targets every
+   * chunk below `replicaCount`, at any value of this setting.
+   */
+  underReplicatedWarnCount: {
+    group: 'redundancy',
+    label: 'Warn once files at one copy reach',
+    help: 'The Overview raises a banner once this many files are down to exactly one copy. Zero — the default — flags any file with a gap at all. Files with no copy left anywhere are always reported, regardless of this setting.',
+    unit: 'count',
+    default: 0,
+    min: 0,
+    max: 1000,
+  },
+
+  /**
+   * **Whole-app maintenance / read-only mode.** Not in any of the three docs before this — it is a new,
+   * cross-cutting control, distinct from `users.read_only_at` (§4.12), which is per-member. This is the
+   * household-wide sibling: every member, admin included, is refused the same acts a read-only member
+   * already is (upload, copy, delete, purge, empty the trash — "the line is drawn at bytes", exactly as
+   * `ReadOnlyError`'s own comment states), for the duration of a large evacuation or a key rotation an
+   * admin wants nothing else writing during.
+   *
+   * A `count` of 0/1 rather than a new `SettingUnit`, following `allowSelfSignup`'s own precedent
+   * exactly — one more boolean-shaped setting doesn't earn a second unit when 0–1 already expresses it.
+   * **Defaults to 0 (off)**, the registry's own rule: no deployment's behaviour changes by being
+   * upgraded, and turning the whole app read-only is the admin's decision to make knowingly, not
+   * something a migration ships silently on.
+   *
+   * Enforced in its own `denyWhenMaintenanceMode` (src/auth/middleware.ts), mounted beside
+   * `denyWhenReadOnly` on the same routes, rather than folded into `users.read_only_at` itself: the two
+   * are different facts (one member's account vs. the whole household) and conflating them would make
+   * "why can't I upload" unanswerable from the flag alone.
+   * Browsing, downloading, renaming, moving, starring and organising spaces are all untouched, for the
+   * same reason they are untouched by per-member read-only — none of them changes what the pool holds.
+   */
+  maintenanceMode: {
+    group: 'security',
+    label: 'Maintenance mode (read-only for everyone)',
+    help: 'While on, nobody — including admins — can upload, copy, delete or empty the trash. Browsing and downloading still work. Use this during a large evacuation or a key rotation when nothing else should be writing to the pool.',
+    unit: 'count',
+    default: 0,
+    min: 0,
+    max: 1,
+  },
+
+  /**
+   * **Self-attested: the consent screen has been published to Production** (`services/setup.ts`
+   * checklist, ARCHITECTURE.md §9 step 3). The app cannot read Google's own publishing status — §9
+   * says so plainly, "nothing in the app can detect or compensate for it" — so this is deliberately an
+   * admin's word for it rather than a real check, exactly like `metadataBackedUp` below. The consent
+   * screen heuristic (`accounts.detectConsentScreenProblem`) is the closest this product gets to a real
+   * signal, and it stays a separate, unrelated banner; this checkbox is not a substitute for it.
+   */
+  consentScreenPublished: {
+    group: 'security',
+    label: 'Consent screen published to Production (self-attested)',
+    help: "Confirms you've published the Google OAuth consent screen to Production rather than leaving it in Testing, where refresh tokens expire every 7 days. PineVault cannot verify this itself — Google exposes no API for it.",
+    unit: 'count',
+    default: 0,
+    min: 0,
+    max: 1,
+  },
+
+  /**
+   * **Self-attested: the master key has been backed up somewhere the admin controls** (ARCHITECTURE.md
+   * §9 step 1, §6). Losing `MASTER_ENCRYPTION_KEY` makes every stored file undecryptable — nothing in
+   * the app can verify a backup exists outside the process's own environment, so this is the admin's
+   * word for it, the same shape as `consentScreenPublished` above.
+   */
+  masterKeyBackedUp: {
+    group: 'security',
+    label: 'Master key backed up (self-attested)',
+    help: 'Confirms MASTER_ENCRYPTION_KEY is saved somewhere you control, outside this server — a password manager entry, for instance. Losing it makes every stored file undecryptable. PineVault cannot verify this itself; the key never leaves the environment it was set in.',
+    unit: 'count',
+    default: 0,
+    min: 0,
+    max: 1,
+  },
 } as const satisfies Record<string, SettingDefinition>;
 
 export type SettingKey = keyof typeof SETTING_DEFINITIONS;

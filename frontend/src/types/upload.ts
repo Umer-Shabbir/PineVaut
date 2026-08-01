@@ -16,6 +16,16 @@ export type UploadStatus =
    */
   | 'name-taken'
   /**
+   * This one file is larger than the biggest single upload this member's account allows
+   * (`users.max_upload_bytes`, DESIGN.md §4.12).
+   *
+   * Its own state rather than a `refused` with different numbers, because the remedies are opposite and a
+   * member has to be able to tell them apart: `refused` means "free something up or ask for more allowance",
+   * and this means "this file is too big however much room you have". Presenting it as an over-allowance
+   * would send somebody deleting files to make space for a file that would still be refused.
+   */
+  | 'too-large'
+  /**
    * Chosen while offline and held in this browser until there is a connection (the PWA phase,
    * `Architecture.md` §2 "queues uploads"; `lib/offlineUploadQueue.ts`).
    *
@@ -37,6 +47,8 @@ export interface UploadItem {
   /** Set only when status is 'refused' — the over-allowance arithmetic. */
   requiredBytes?: number;
   remainingBytes?: number;
+  /** Set only when status is 'too-large' — the per-file ceiling this account carries. */
+  limitBytes?: number;
   /**
    * Which limit ran out: the whole allowance the admin set, or the amount the member set aside for
    * this one space (DESIGN.md §3). They read differently — the second one the member can fix

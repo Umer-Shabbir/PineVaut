@@ -119,6 +119,15 @@
   flex-wrap: wrap;
 }
 
+/* Role plus whatever is limiting the member. Wraps and stacks rather than widening the column — three pills
+   is the maximum and a narrow viewport is better served by two rows than by a horizontal scroll. */
+.pv-member-table__pills {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  flex-wrap: wrap;
+}
+
 /* Shared avatar badge — mirrors UserMenu.tsx's trigger button (Screens.md Screen 13). */
 .pv-member-avatar {
   width: 32px;

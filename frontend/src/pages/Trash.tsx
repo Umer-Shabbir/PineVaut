@@ -143,6 +143,7 @@ export default function Trash() {
     breadcrumbItems: [{ id: null, label: 'Trash' }],
     onNavigateBreadcrumb: () => {},
     onUploadClick: () => {},
+    maintenanceMode: user.maintenanceMode,
   };
 
   if (loadState === 'error') {
@@ -172,7 +173,7 @@ export default function Trash() {
       <div className="pv-trash">
         <PageHeader
           title="Trash"
-          description="Deleted files wait here so you can change your mind. They still use your allowance until they are removed for good."
+          description="Deleted files wait here so you can change your mind."
           actions={
             entries.length > 0 ? (
               <Button variant="secondary" onClick={() => setPending({ kind: 'empty' })}>
@@ -211,11 +212,9 @@ export default function Trash() {
 
         {loadState === 'loaded' && entries.length > 0 && (
           <>
-            {/* Stated up front rather than discovered later. This is the one thing about Trash that
-                could otherwise surprise someone: they deleted 4 GB and the usage bar didn't move. */}
             <AttentionBanner tone="info">
-              {formatBytes(totalBytes)} of your allowance is held by deleted files. Emptying the trash gives it
-              back straight away — otherwise it is released automatically once each item's time is up.
+              Deleted files stay here until their time is up. Emptying the trash removes them for good, right
+              away.
             </AttentionBanner>
 
             <Card label={entries.length === 1 ? '1 deleted item' : `${entries.length} deleted items`}>

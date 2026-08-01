@@ -1,24 +1,31 @@
 // The master keys, plural (ARCHITECTURE.md §6 "Rotating the master key").
 //
-// There used to be exactly one, read straight from the environment in two places. That made rotation
-// impossible rather than merely awkward: a per-chunk key is `HKDF(master, salt = chunk id)` and is
-// never written down (AGENTS.md §2 #6), so changing `MASTER_ENCRYPTION_KEY` does not re-key anything —
-// it makes every stored file and every stored Google token undecryptable at once, with no way to tell
-// which of them had already been moved across. ARCHITECTURE.md §9 stated the consequence plainly
-// ("Rotating or losing it makes every stored Google token unreadable *and* every stored file
-// undecryptable") and offered no way out of it.
+// There used to be exactly one, read straight from the environment, and used to seal *everything*
+// including file chunks directly. That made rotation impossible rather than merely awkward: a per-chunk
+// key derived from the master and never written down (AGENTS.md §2 #6) meant changing
+// `MASTER_ENCRYPTION_KEY` made every stored file and every stored Google token undecryptable at once,
+// with no way to tell which of them had already been moved across.
 //
 // A keyring is the way out, and it is deliberately the smallest one that works:
 //
-//   - **One key is active.** It seals everything new, and its label is recorded alongside the
-//     ciphertext — in `chunks.key_id` for a file chunk, as a prefix on the string for a sealed token.
+//   - **One key is active.** It seals everything new, and its label is recorded as a prefix on the
+//     sealed string — a pooled Drive's OAuth token, or a member's own data key (`users.data_key_sealed`,
+//     `src/services/userKeys.ts`).
 //   - **Retired keys stay readable.** They open what they sealed and seal nothing.
 //   - **The label is not a secret and is not key material.** It names an environment entry. Nothing
-//     here weakens §2 #6: the keys themselves still come only from the environment, and losing the
-//     database still leaves every chunk on Drive unreadable.
+//     here weakens §2 #6: the keys themselves still come only from the environment.
 //
-// Rotation is then an ordinary background job (`key-rewrap`, src/jobs/housekeeping.ts) that walks the
-// pool re-sealing under the active key, and the label doubles as its resume marker.
+// **What this keyring no longer protects, since 2026-08-01:** file-chunk content. Each member's own data
+// key (generated once at signup, sealed under this keyring, never regenerated) is what every one of
+// their chunk keys derives from now — the master key never touches a chunk directly, and a chunk carries
+// no key label of its own any more (there is nothing here to rotate it onto). Losing the whole database
+// still leaves every chunk on Drive unreadable, same as before; what changed is *which* key a chunk's
+// derivation starts from.
+//
+// Rotation of what this keyring *does* still cover — a pooled Drive's token, a member's data key — is an
+// ordinary background job (`token-rewrap`, src/jobs/housekeeping.ts, src/services/keyRotation.ts) that
+// re-seals both under the active key. It is cheap: a few short strings in Postgres, no Drive traffic and
+// no chunk ever read or re-uploaded.
 import { hkdfSync } from 'node:crypto';
 import { config } from '@/lib/config';
 
@@ -44,8 +51,10 @@ const LABEL_SEPARATOR = '.';
  *
  * Every `google_accounts` token written before rotation existed is a bare base64 string. Rather than
  * migrate them (which would mean decrypting every token inside a schema migration), they are read as
- * belonging to this label — the same default `chunks.key_id` is backfilled with, and the same default
- * `MASTER_ENCRYPTION_KEY_ID` takes. The first rewrap rewrites them in the labelled form.
+ * belonging to this label — the same default `MASTER_ENCRYPTION_KEY_ID` takes. The first `token-rewrap`
+ * pass rewrites them in the labelled form. Every `users.data_key_sealed` value, by contrast, was always
+ * written through this keyring from the day the column was introduced, so there is no equivalent
+ * unlabelled-legacy case for it to cover.
  */
 export const LEGACY_KEY_ID = 'k1';
 

@@ -29,7 +29,6 @@ import { StatusPill } from '@/components/StatusPill';
 import { ToastStack } from '@/components/Toast';
 import { useAuthOutletContext } from '@/lib/authContext';
 import { errorMessage } from '@/lib/errorMessage';
-import { formatBytes } from '@/lib/format';
 import { resetPreference, savePreferences, usePreferencesState } from '@/lib/preferences';
 import { forgetOfflineData } from '@/lib/preferencesStore';
 import { useToasts } from '@/lib/useToasts';
@@ -258,8 +257,6 @@ export default function Preferences() {
 
   const byGroup = (group: PreferenceGroup) => (catalogue ?? []).filter((p) => p.group === group);
 
-  const usageRatio = user.quotaBytes > 0 ? user.usedBytes / user.quotaBytes : 0;
-
   return (
     <AppShell
       role={user.role}
@@ -270,6 +267,7 @@ export default function Preferences() {
       breadcrumbItems={[{ id: null, label: 'Preferences' }]}
       onNavigateBreadcrumb={() => {}}
       onUploadClick={() => {}}
+      maintenanceMode={user.maintenanceMode}
     >
       <PageHeader
         title="Preferences"
@@ -339,16 +337,6 @@ export default function Preferences() {
                   </Button>
                 </div>
               </div>
-            )}
-
-            {/* The near-quota preference is the one whose consequence depends on a number the member has, so
-                the card says what that number currently is. A notification setting whose threshold is
-                invisible is a promise you cannot check. */}
-            {group === 'notifications' && (
-              <p className="pv-prefs__note">
-                You are using {formatBytes(user.usedBytes)} of {formatBytes(user.quotaBytes)} —{' '}
-                {Math.round(usageRatio * 100)}% of your allowance.
-              </p>
             )}
 
             {group === 'appearance' && preferences.theme === 'system' && (

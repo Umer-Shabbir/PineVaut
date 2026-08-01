@@ -43,7 +43,7 @@ describe('maintenance status — never having run is a finding, not a blank', ()
     const status = await getMaintenanceStatus();
 
     expect(status.tasks.map((t) => t.task)).toEqual(
-      expect.arrayContaining(['rebuild-scan', 'token-check', 'reservation-sweep', 'trash-purge', 'integrity-scan', 'key-rewrap']),
+      expect.arrayContaining(['rebuild-scan', 'token-check', 'reservation-sweep', 'trash-purge', 'integrity-scan', 'token-rewrap']),
     );
     expect(status.tasks.every((t) => t.lastRunAt === null && t.lastOutcome === null)).toBe(true);
   });

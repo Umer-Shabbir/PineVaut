@@ -195,6 +195,22 @@ export const users = pgTable('users', {
    * it distinct from `quota_bytes` rather than a second, quieter version of it.
    */
   softQuotaBytes: bigint('soft_quota_bytes', { mode: 'number' }),
+  /**
+   * **This member's own file-encryption key, sealed under the master key** (ARCHITECTURE.md §6 "Per-user
+   * data keys"). Generated once at signup (`src/auth/index.ts` `databaseHooks.user.create.after`) and never
+   * regenerated: every chunk this member's files are ever split into derives its key from this one via
+   * HKDF (`src/lib/chunkCrypto.ts`), so losing it makes their whole tree undecryptable, permanently — the
+   * same trade `MASTER_ENCRYPTION_KEY` itself makes, scoped to one person instead of the household.
+   *
+   * Sealed with `sealSecret` (`src/lib/crypto.ts`), the same primitive that protects a pooled Drive's OAuth
+   * tokens, rather than stored in the clear: a raw database leak alone must not be a leak of file contents
+   * too. The server still unseals it on every upload and download with no user secret involved — it is
+   * software-managed key separation, not access control — but it means one member's key and one member's
+   * ciphertext are not sitting in the same row in the same form, and removing a member for good
+   * (`src/services/members.ts`) can destroy this column without a special case for "and also forget how to
+   * decrypt them," which was already true of every other secret in this table.
+   */
+  dataKeySealed: text('data_key_sealed').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -276,6 +292,22 @@ export const googleAccounts = pgTable(
      */
     grantLapsedAt: timestamp('grant_lapsed_at', { withTimezone: true }),
     linkedAt: timestamp('linked_at', { withTimezone: true }).notNull().defaultNow(),
+    /**
+     * **This Drive's planned end of life** (migration `0012`, ARCHITECTURE.md §7 "Drive lifecycle").
+     * NULL — the default — means this Drive has none set and behaves exactly as it always has.
+     *
+     * A date the admin sets when a Drive is known to be going away on a schedule — a rental ending, a
+     * family member's account closing, hardware being retired — rather than a surprise removal. It is a
+     * plan, not a control: nothing about placement or access changes because this is set, right up until
+     * `driveEolLeadDays` before it, which is when housekeeping starts the same evacuation
+     * {@link finalizeAccountRemoval} already runs for a manual removal (`src/services/accounts.ts`).
+     *
+     * Deliberately just a date, not a second `status` value or a boolean — `pausedAt` and `status` are
+     * both already independent facts about a Drive (comments above), and an EOL date is a third one:
+     * a Drive can be paused *and* have an EOL date *and* be actively evacuating, all at once, and each
+     * needs to be sayable without the others being inferred from it.
+     */
+    eolAt: timestamp('eol_at', { withTimezone: true }),
   },
   (t) => [
     index('google_accounts_owner_idx').on(t.ownerUserId),
@@ -369,9 +401,9 @@ export const nodes = pgTable(
      * the file the member thinks of as that file.
      *
      * A version is a whole ordinary node row, deliberately, rather than a new table. Its chunks, its
-     * `chunk_locations`, its purge path, the integrity scan, `key-rewrap` and the metadata backup all
-     * work on it unchanged, because there is nothing new for them to know about — which is the same
-     * argument `trashed_root_id` makes for the trash one paragraph up.
+     * `chunk_locations`, its purge path, the integrity scan and the metadata backup all work on it
+     * unchanged, because there is nothing new for them to know about — which is the same argument
+     * `trashed_root_id` makes for the trash one paragraph up.
      *
      * `ON DELETE CASCADE` against its own table is what keeps versions from outliving the file they
      * belong to: purging a file drops its versions in the same statement, and `purgeNode` collects
@@ -388,6 +420,27 @@ export const nodes = pgTable(
      * without a second column, which is the order somebody who stars things actually wants.
      */
     starredAt: timestamp('starred_at', { withTimezone: true }),
+    /**
+     * **This node's chunks are still sealed under a previous owner's data key** (migration `0014`,
+     * ARCHITECTURE.md §6 "Per-user data keys", `src/services/members.ts` `transferMemberTree`).
+     *
+     * `transferMemberTree` flips `owner_user_id` to the recipient immediately — the roster and the
+     * quota have to agree with reality the moment the admin is told the transfer happened — but the
+     * bytes on Drive cannot follow instantly: each chunk is a full download, decrypt, re-encrypt and
+     * re-upload per copy, which is queue work (golden rule §2 #7), not something an HTTP handler does
+     * inline. Until the queued `member-tree-rekey` job (`src/jobs/memberTreeRekey.ts`) reaches a node,
+     * its chunks are still sealed with **this column's** key, not the new owner's — the recipient's own
+     * `openChunk` calls would fail the GCM tag otherwise, which is the exact bug this column exists to
+     * prevent from shipping unnoticed.
+     *
+     * Cleared to `null` the moment a node's chunks are confirmed re-keyed, and that clearing **is** the
+     * job's resume cursor: there is no separate progress table, the same way `chunks.verified_at` is its
+     * own cursor for the integrity scan. `SET NULL` on the referenced user's removal rather than
+     * `CASCADE`: the *file* survives its old owner leaving (it now belongs to whoever it was
+     * transferred to) even if the job somehow never got to it, though in practice the transfer and the
+     * rekey are expected to both finish long before a removal follows.
+     */
+    pendingRekeyFromUserId: text('pending_rekey_from_user_id').references(() => users.id, { onDelete: 'set null' }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -403,14 +456,18 @@ export const nodes = pgTable(
     // The Starred lens. Partial rather than plain: almost nothing is starred, so indexing the nulls
     // would be indexing the entire tree to find a handful of rows.
     index('nodes_starred_idx').on(t.ownerUserId, t.starredAt).where(sql`${t.starredAt} is not null`),
+    // The re-key job's own cursor — "nodes still on a previous owner's key", partial because almost every
+    // node has this null (no transfer in progress), same reasoning as the Starred index above.
+    index('nodes_pending_rekey_idx').on(t.pendingRekeyFromUserId).where(sql`${t.pendingRekeyFromUserId} is not null`),
   ],
 );
 
 // File content split into fixed-size, individually encrypted chunks (ARCHITECTURE.md §4, §6).
 // Written by the upload job (src/jobs/uploadProcessor.ts).
 //   `size_bytes` is the *plaintext* length of the chunk, so summing them gives the file size.
-//   `nonce`      is the base64 AES-256-GCM IV; the key is never stored, it is re-derived from the
-//                master key and this row's id (src/lib/chunkCrypto.ts, AGENTS.md §2 #6).
+//   `nonce`      is the base64 AES-256-GCM IV; the key is never stored, it is re-derived per request
+//                from the owning member's own key and this row's id (src/lib/chunkCrypto.ts,
+//                `users.data_key_sealed`, AGENTS.md §2 #6).
 //   `checksum`   is the SHA-256 of the plaintext chunk, hex — an integrity check independent of
 //                GCM's own auth tag, which travels with the ciphertext on Drive.
 export const chunks = pgTable(
@@ -424,20 +481,6 @@ export const chunks = pgTable(
     sizeBytes: bigint('size_bytes', { mode: 'number' }).notNull(),
     nonce: text('nonce').notNull(),
     checksum: text('checksum').notNull(),
-    /**
-     * **Which master key this chunk's key was derived from** (migration `0006`, ARCHITECTURE.md §6
-     * "Rotating the master key"). Not the key, and not anything from which the key can be recovered —
-     * a short label naming an entry in the keyring the environment supplies, so §2 #6 is untouched.
-     *
-     * Without it there was no rotation path at all: every chunk's key is `HKDF(master, salt=chunk id)`,
-     * so replacing `MASTER_ENCRYPTION_KEY` made every stored file undecryptable with no way to tell
-     * which of them had already been moved across. With it, a chunk says which key opens it, retired
-     * keys stay readable, and `key-rewrap` can re-seal the pool a batch at a time and be interrupted
-     * safely — the label is the resume marker.
-     *
-     * Defaults to `k1`, which is what the single-key deployments that predate this column were using.
-     */
-    keyId: text('key_id').notNull().default('k1'),
     /**
      * **When this chunk's bytes were last read back and proved intact** (migration `0007`,
      * ARCHITECTURE.md §8 `integrity-scan` "deep verify").
@@ -458,11 +501,8 @@ export const chunks = pgTable(
   },
   (t) => [
     uniqueIndex('chunks_node_index_idx').on(t.nodeId, t.index),
-    // `key-rewrap` asks for "chunks not yet on the active key" on every batch, and on a pool of any
-    // size that is the whole table scanned to find a shrinking remainder.
-    index('chunks_key_idx').on(t.keyId),
-    // The deep verify asks for "least recently verified first" on every pass. Same argument as the key
-    // index above: without it, finding a handful of rows means reading the whole table.
+    // The deep verify asks for "least recently verified first" on every pass. Without it, finding a
+    // handful of rows means reading the whole table.
     index('chunks_verified_idx').on(t.verifiedAt),
   ],
 );

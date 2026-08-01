@@ -22,6 +22,9 @@ interface PoolAccountCardProps {
   onPause?: (account: PoolAccount) => void;
   onResume?: (account: PoolAccount) => void;
   onEditHeadroom?: (account: PoolAccount) => void;
+  /** Opening the end-of-life editor (Architecture.md §7 "Drive lifecycle"). Optional for the same reason
+   * the other edit callbacks are — Overview shows these cards read-only. */
+  onEditEol?: (account: PoolAccount) => void;
   /** The household default, so a Drive following it can say what it is following rather than just "default". */
   householdReserveBytes?: number;
 }
@@ -93,6 +96,7 @@ export function PoolAccountCard({
   onPause,
   onResume,
   onEditHeadroom,
+  onEditEol,
   householdReserveBytes,
 }: PoolAccountCardProps) {
   const { tone, label, icon } = STATUS_CONFIG[account.status];
@@ -172,6 +176,22 @@ export function PoolAccountCard({
           </p>
           <Button variant="ghost" size="sm" onClick={() => onEditHeadroom(account)}>
             Change headroom
+          </Button>
+        </div>
+      )}
+
+      {/* End of life, shown only where it can be changed — Overview's read-only cards omit it, the same
+          way they omit the headroom row above. A date here is a schedule, not a status: it says nothing
+          about whether this Drive is currently being emptied (that's the "Leaving the pool" pill). */}
+      {onEditEol && (
+        <div className="pv-account-card__eol">
+          <p className="pv-account-card__eol-text">
+            {account.eolAt
+              ? `Planned to leave the pool by ${formatDate(account.eolAt)}.`
+              : 'No end-of-life date set.'}
+          </p>
+          <Button variant="ghost" size="sm" onClick={() => onEditEol(account)}>
+            {account.eolAt ? 'Change end of life' : 'Set end of life'}
           </Button>
         </div>
       )}

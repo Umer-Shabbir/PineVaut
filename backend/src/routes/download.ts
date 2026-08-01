@@ -25,6 +25,7 @@ import { ZipWriter } from '@/lib/zipStream';
 import { getOwnedFileForRead, getOwnedNode, listChildren } from '@/services/nodes';
 import { getSetting } from '@/services/settings';
 import { fetchChunkBlob, getChunkMap } from '@/services/storage';
+import { dataKeyFor } from '@/services/userKeys';
 import type { NodeRow } from '@/services/nodes';
 
 export const downloadRouter = Router();
@@ -88,11 +89,18 @@ function assertReadable(node: NodeRow): void {
  * The shared primitive behind all three routes — and the reason a zip of a damaged folder fails rather
  * than containing a damaged file: `openChunk` throws on a blob it cannot prove against the row's GCM tag
  * and SHA-256 (ARCHITECTURE.md §6), and nothing here catches it.
+ *
+ * `userKey` is the file owner's own data key, unsealed once by the caller — never the reader's. A folder
+ * download can contain only one member's files (every node is authorized against one owner), so it is
+ * unsealed once per request rather than once per chunk.
  */
-async function* streamPlaintext(chunkMap: Awaited<ReturnType<typeof getChunkMap>>): AsyncGenerator<Buffer> {
+async function* streamPlaintext(
+  userKey: Buffer,
+  chunkMap: Awaited<ReturnType<typeof getChunkMap>>,
+): AsyncGenerator<Buffer> {
   for (const chunk of chunkMap) {
     const blob = await fetchChunkBlob(chunk.locations);
-    yield openChunk(chunk.id, chunk.keyId, blob, chunk.nonce, chunk.checksum);
+    yield openChunk(userKey, chunk.id, blob, chunk.nonce, chunk.checksum);
   }
 }
 
@@ -100,10 +108,10 @@ async function* streamPlaintext(chunkMap: Awaited<ReturnType<typeof getChunkMap>
  * The same thing for a caller that doesn't want to hold the map — the zip, which asks for one file's
  * bytes at a time and must not read every chunk map in the folder up front.
  */
-async function* filePlaintext(nodeId: string): AsyncGenerator<Buffer> {
+async function* filePlaintext(userKey: Buffer, nodeId: string): AsyncGenerator<Buffer> {
   const chunkMap = await getChunkMap(nodeId);
   if (chunkMap.length === 0) throw new NotFoundError('This file has no stored content.');
-  yield* streamPlaintext(chunkMap);
+  yield* streamPlaintext(userKey, chunkMap);
 }
 
 /** One write with backpressure. Without it a fast pool buffers the whole file in the socket. */
@@ -137,6 +145,8 @@ downloadRouter.get('/folder/:nodeId', async (req, res, next) => {
     const files = await collectFolderFiles(req.authUser!.id, folder);
     if (files.length === 0) throw new ConflictError("There's nothing in this folder to download.");
 
+    const userKey = await dataKeyFor(req.authUser!.id);
+
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', contentDisposition('attachment', `${folder.name}.zip`));
     res.setHeader('Cache-Control', 'private, no-store');
@@ -149,7 +159,7 @@ downloadRouter.get('/folder/:nodeId', async (req, res, next) => {
       await zip.addFile({
         path: file.path,
         modifiedAt: file.node.updatedAt,
-        content: filePlaintext(file.node.id),
+        content: filePlaintext(userKey, file.node.id),
       });
     }
     await zip.finish();
@@ -235,7 +245,8 @@ downloadRouter.get('/:nodeId', async (req, res, next) => {
       res.setHeader('Content-Security-Policy', "default-src 'none'; img-src data: blob:; sandbox");
     }
 
-    for await (const plaintext of streamPlaintext(chunkMap)) {
+    const userKey = await dataKeyFor(req.authUser!.id);
+    for await (const plaintext of streamPlaintext(userKey, chunkMap)) {
       await writeWithBackpressure(res, plaintext);
     }
     res.end();

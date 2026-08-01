@@ -11,15 +11,18 @@ import { PageHeader } from '@/components/PageHeader';
 import { SectionLabel } from '@/components/SectionLabel';
 import { SegmentedControl } from '@/components/SegmentedControl';
 import type { Segment } from '@/components/SegmentedControl';
+import { SetupChecklistCard } from '@/components/SetupChecklistCard';
 import { useAuthOutletContext } from '@/lib/authContext';
 import { formatBytes, formatRelativeTime } from '@/lib/format';
 import * as membersApi from '@/api/members';
 import * as accountsApi from '@/api/accounts';
 import * as settingsApi from '@/api/settings';
+import * as setupApi from '@/api/setup';
 import type { HouseholdMember } from '@/types/members';
 import type { PoolAccount, PoolHealth } from '@/types/accounts';
 import type { PoolReport } from '@/types/pool';
 import type { MaintenanceStatus } from '@/types/settings';
+import type { SetupChecklist } from '@/types/setup';
 import './Overview.css';
 
 type PoolView = 'healthy' | 'problems' | 'allocation';
@@ -97,6 +100,13 @@ export default function Overview() {
    * failure than the ones it exists to surface (the same argument the maintenance status carries).
    */
   const [poolReport, setPoolReport] = useState<PoolReport | null>(null);
+  /**
+   * The first-run setup checklist (ARCHITECTURE.md §9 "Deployment run-through", §8 `/api/setup`). Null
+   * while unavailable — same posture as `poolReport` and `maintenance`: a page that failed to load
+   * because a five-item checklist couldn't be fetched would be a worse failure than the ones it exists
+   * to surface, so the card simply doesn't render rather than taking the whole page down with it.
+   */
+  const [checklist, setChecklist] = useState<SetupChecklist | null>(null);
   const [loadState, setLoadState] = useState<'loading' | 'loaded' | 'error'>('loading');
   const [reloadToken, setReloadToken] = useState(0);
   const [view, setView] = useState<PoolView | null>(null);
@@ -107,7 +117,7 @@ export default function Overview() {
     let cancelled = false;
     async function load() {
       try {
-        const [memberRows, accountRows, health, maintenanceStatus, report] = await Promise.all([
+        const [memberRows, accountRows, health, maintenanceStatus, report, setupChecklist] = await Promise.all([
           membersApi.listMembers(),
           accountsApi.listAccounts(),
           accountsApi.getPoolHealth(),
@@ -118,6 +128,9 @@ export default function Overview() {
           settingsApi.getMaintenanceStatus().catch(() => null),
           // Same reasoning, one step further: this one only sharpens figures the page already has.
           accountsApi.getPoolReport().catch(() => null),
+          // Same posture again: the checklist is a convenience view over facts the page already has or
+          // can do without, never a reason the rest of the Overview fails to render.
+          setupApi.getSetupChecklist().catch(() => null),
         ]);
         if (cancelled) return;
         setMembers(memberRows);
@@ -125,6 +138,7 @@ export default function Overview() {
         setPoolHealth(health);
         setMaintenance(maintenanceStatus);
         setPoolReport(report);
+        setChecklist(setupChecklist);
         setLoadState('loaded');
       } catch {
         if (!cancelled) setLoadState('error');
@@ -139,6 +153,20 @@ export default function Overview() {
   function retryLoad() {
     setLoadState('loading');
     setReloadToken((t) => t + 1);
+  }
+
+  /**
+   * Flips one of the two self-attested checklist items. Both are ordinary registry settings
+   * (`consentScreenPublished`, `masterKeyBackedUp`) — this is the same `PATCH /api/settings` the
+   * Settings screen itself uses, so there is exactly one write path for a setting rather than a second
+   * one invented for this card. Re-fetches the checklist afterwards rather than optimistically flipping
+   * the local `done` flag, since the server's bounds check is the one source of truth for what actually
+   * got saved.
+   */
+  async function handleToggleAttested(id: 'consentScreenPublished' | 'masterKeyBackedUp', done: boolean) {
+    await settingsApi.updateSettings({ [id]: done ? 1 : 0 });
+    const next = await setupApi.getSetupChecklist().catch(() => null);
+    if (next) setChecklist(next);
   }
 
   const totalCapacity = accounts.reduce((sum, a) => sum + a.totalBytes, 0);
@@ -167,6 +195,11 @@ export default function Overview() {
     poolReport?.allocation.promisedPercent ??
     (totalCapacity > 0 ? Math.round((totalPromised / totalCapacity) * 100) : 0);
 
+  // The admin's own threshold (`settings.accountNearFullPercent`), falling back to what this page always
+  // used when the report is unavailable — the same fallback shape `warnAtPercent` above uses, so a
+  // summary that failed to load never silently stops a Drive from being flagged as full.
+  const accountNearFullRatio = (poolReport?.alerts.accountNearFullPercent ?? 90) / 100;
+
   const readings = useMemo<AccountReading[]>(
     () =>
       accounts.map((account) => {
@@ -185,7 +218,7 @@ export default function Overview() {
         if (account.status === 'leaving') {
           return { account, tone: 'neutral', detail: 'Leaving the pool', usedRatio };
         }
-        if (usedRatio >= 0.9) {
+        if (usedRatio >= accountNearFullRatio) {
           return {
             account,
             tone: 'warning',
@@ -195,7 +228,7 @@ export default function Overview() {
         }
         return { account, tone: 'accent', detail: `${formatBytes(freeBytes)} free`, usedRatio };
       }),
-    [accounts],
+    [accounts, accountNearFullRatio],
   );
 
   const healthyReadings = readings.filter((r) => r.tone === 'accent');
@@ -278,7 +311,7 @@ export default function Overview() {
           message: `${account.googleEmail} is reporting an error, so PineVault can't read or write to it right now.`,
           action: { label: 'View account', to: '/accounts' },
         });
-      } else if (usedRatio !== null && usedRatio >= 0.9) {
+      } else if (usedRatio !== null && usedRatio >= accountNearFullRatio) {
         capacityIssues.push({
           id: `${account.id}-full`,
           tone: 'warning',
@@ -301,7 +334,8 @@ export default function Overview() {
       });
     }
     const thinFiles = poolHealth.underReplicatedFiles - poolHealth.unrecoverableFiles;
-    if (thinFiles > 0) {
+    const underReplicatedWarnCount = poolReport?.alerts.underReplicatedWarnCount ?? 0;
+    if (thinFiles > underReplicatedWarnCount) {
       redundancyIssues.push({
         id: 'under-replicated',
         tone: 'warning',
@@ -311,7 +345,7 @@ export default function Overview() {
     }
 
     return [...pipelineIssues, ...accountIssues, ...capacityIssues, ...redundancyIssues];
-  }, [readings, poolHealth, maintenance, poolReport]);
+  }, [readings, poolHealth, maintenance, poolReport, accountNearFullRatio]);
 
   // Chosen from the data on first load rather than defaulted to a constant: land on the problems if
   // there are any, and on the reassuring view if there are not. `view` stays null until the admin
@@ -355,6 +389,7 @@ export default function Overview() {
     breadcrumbItems: [{ id: null, label: 'Overview' }],
     onNavigateBreadcrumb: () => {},
     onUploadClick: () => {},
+    maintenanceMode: user.maintenanceMode,
   };
 
   if (loadState === 'error') {
@@ -648,6 +683,14 @@ export default function Overview() {
             </ul>
           </Card>
         </div>
+
+        {/* First-run setup checklist (ARCHITECTURE.md §9). Placed last, after the pool's own state and
+            the two roll-up cards: this is about *deployment*, not about the household's day-to-day
+            data, and an admin who has already finished setting up should not see it above the figures
+            they actually came here for. */}
+        {checklist && checklist.doneCount < checklist.total && (
+          <SetupChecklistCard checklist={checklist} onToggleAttested={handleToggleAttested} />
+        )}
       </div>
     </AppShell>
   );

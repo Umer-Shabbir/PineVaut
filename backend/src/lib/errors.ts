@@ -113,6 +113,17 @@ export class AccountSuspendedError extends AppError {
 }
 
 /**
+ * Public signup is switched off (`settings.allowSelfSignup`, DESIGN.md §8, §11). Raised at the Express
+ * layer in front of Better Auth's sign-up route (src/index.ts) rather than inside it — see the comment
+ * there for why that has to be where this is decided.
+ */
+export class SignUpDisabledError extends AppError {
+  constructor(message = 'Signing up without an invite is turned off.') {
+    super(403, 'SIGN_UP_DISABLED', message);
+  }
+}
+
+/**
  * The member may browse and download and may not add or destroy anything (`users.read_only_at`,
  * DESIGN.md §4.12).
  *
@@ -126,6 +137,24 @@ export class ReadOnlyError extends AppError {
     message = 'This account is read-only: you can browse and download, but not upload or delete. Ask an admin to change it.',
   ) {
     super(403, 'READ_ONLY', message);
+  }
+}
+
+/**
+ * The whole household is in maintenance mode (`settings.maintenanceMode`, AGENTS.md-requested feature,
+ * not in ARCHITECTURE.md/DESIGN.md before this change — see `services/settings.ts` for why it's a
+ * separate flag from {@link ReadOnlyError}).
+ *
+ * A distinct code from `READ_ONLY` even though the refusal is identical in shape, because the remedy
+ * differs: a member reads this as "ask an admin", but an *admin* reading `READ_ONLY` on their own action
+ * would be confusing — this message says what is actually happening and that it is temporary and
+ * deliberate, not a permission problem.
+ */
+export class MaintenanceModeError extends AppError {
+  constructor(
+    message = 'PineVault is in maintenance mode: browsing and downloading still work, but nothing can be uploaded, copied or deleted right now.',
+  ) {
+    super(503, 'MAINTENANCE_MODE', message);
   }
 }
 

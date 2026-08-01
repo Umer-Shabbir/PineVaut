@@ -41,6 +41,18 @@ export const QUEUE_NODE_COPY = 'node-copy';
  * all. It is started by an admin, on purpose, and re-queues itself until the pool is inside tolerance.
  */
 export const QUEUE_POOL_REBALANCE = 'pool-rebalance';
+/**
+ * Re-keying a transferred member's tree onto its new owner's data key (DESIGN.md §4.12 "Handing over a
+ * tree", `src/services/members.ts` `transferMemberTree`, `src/services/storage.ts` `rekeyMemberTree`).
+ *
+ * Its own queue rather than a variant of {@link QUEUE_NODE_COPY}: a copy re-encrypts freshly-read
+ * plaintext into brand new chunk ids under one member's own key; this overwrites *existing* chunk ids
+ * in place under a *different* key, and mixing the two shapes on one queue would make one processor
+ * responsible for two different failure/retry stories. Started once by `transferMemberTree`, which has
+ * already flipped `nodes.owner_user_id` and stamped every moved node's `pending_rekey_from_user_id` —
+ * this queue's only job is to make the ciphertext catch up to what the database already says.
+ */
+export const QUEUE_MEMBER_TREE_REKEY = 'member-tree-rekey';
 
 export interface UploadJobData {
   nodeId: string;
@@ -92,7 +104,8 @@ export type HousekeepingTask =
   | 'trash-purge'
   | 'metadata-backup'
   | 'integrity-scan'
-  | 'key-rewrap';
+  | 'token-rewrap'
+  | 'eol-lifecycle';
 
 export interface HousekeepingJobData {
   task: HousekeepingTask;
@@ -112,17 +125,33 @@ export interface RestoreDrillJobData {
   adminUserId: string;
 }
 
+export interface MemberTreeRekeyJobData {
+  /** The member the tree came from — whose data key every remaining chunk is still sealed under. */
+  fromUserId: string;
+  /** The member it was handed to — whose data key the job is re-sealing onto. */
+  toUserId: string;
+  /** The `jobs` row this reports into, so the admin's progress bar and the eventual report both read it. */
+  jobId: string;
+}
+
 /**
  * Queued in this order on every ping, cheapest and most local first.
  *
- * It matters a little: the four at the front touch only the database or one Drive call per account, while
- * `integrity-scan` and `key-rewrap` are the two that spend real Google traffic. An instance that gets put
+ * It matters a little: most of the list touches only the database or one Drive call per account, while
+ * `integrity-scan` is the one that spends real Google traffic on every pass. An instance that gets put
  * back to sleep part-way through a ping (ARCHITECTURE.md §9) therefore loses the passes that cost least
- * to redo, and the two expensive ones are both explicitly resumable.
+ * to redo, and the expensive one is explicitly resumable.
+ *
+ * `token-rewrap` re-seals pooled Drives' stored OAuth tokens onto the current master key — cheap (a few
+ * short strings, no Drive traffic) and a no-op the moment nothing is left on a retired key, which is the
+ * common case (`src/services/keyRotation.ts`). File-chunk keys do not rotate at all (decided with the
+ * user, 2026-08-01): each member's own data key is generated once at signup and used for the rest of
+ * their time in the household (`src/lib/chunkCrypto.ts`, `src/services/userKeys.ts`), so there is no
+ * chunk-side rewrap task any more.
  *
  * `metadata-backup` sits in the middle by the same measure: it is one read of the metadata tables and,
  * only if the admin has opted into pool copies, one small upload per Drive. It is deliberately ahead of
- * the two expensive tasks — a pass that only gets half way through should have taken the backup.
+ * `integrity-scan` — a pass that only gets half way through should have taken the backup.
  */
 export const HOUSEKEEPING_TASKS: readonly HousekeepingTask[] = [
   'rebuild-scan',
@@ -132,11 +161,16 @@ export const HOUSEKEEPING_TASKS: readonly HousekeepingTask[] = [
   // task no-ops unless the last reading is older than `capacityRefreshMinutes` (ARCHITECTURE.md §11), so
   // most passes cost one indexed query and no Google traffic at all.
   'capacity-refresh',
+  // Grouped with the Drive-state tasks above it rather than the file-state tasks below: like them, its
+  // whole job is deciding something about a Drive's standing in the pool, and it only *starts* work
+  // (queueing the same evacuation `rebuild-scan`'s sibling `account-evacuation` queue already runs) rather
+  // than doing any of it inline, so it costs one query in the common case where no Drive is due yet.
+  'eol-lifecycle',
   'reservation-sweep',
   'trash-purge',
   'metadata-backup',
   'integrity-scan',
-  'key-rewrap',
+  'token-rewrap',
 ] as const;
 
 let boss: PgBoss | null = null;
@@ -154,6 +188,7 @@ export async function startJobRunner(handlers: {
   onRestoreDrill: (data: RestoreDrillJobData) => Promise<void>;
   onNodeCopy: (data: NodeCopyJobData) => Promise<void>;
   onPoolRebalance: (data: PoolRebalanceJobData) => Promise<void>;
+  onMemberTreeRekey: (data: MemberTreeRekeyJobData) => Promise<void>;
 }): Promise<void> {
   if (boss) return;
 
@@ -177,6 +212,7 @@ export async function startJobRunner(handlers: {
   await instance.createQueue(QUEUE_RESTORE_DRILL);
   await instance.createQueue(QUEUE_NODE_COPY);
   await instance.createQueue(QUEUE_POOL_REBALANCE);
+  await instance.createQueue(QUEUE_MEMBER_TREE_REKEY);
 
   // One upload at a time. This process also serves HTTP on a 512 MB free tier, and an upload job
   // holds a chunk plus its ciphertext in memory (ARCHITECTURE.md §9).
@@ -229,6 +265,17 @@ export async function startJobRunner(handlers: {
     },
   );
 
+  // Same one-at-a-time, slow-poll reasoning as the evacuation and the rebalance: each pass holds one
+  // chunk's plaintext and its two ciphertexts (old key, new key) in memory while it re-seals it, and it
+  // re-queues itself until every node from the transfer is done (src/jobs/memberTreeRekey.ts).
+  await instance.work<MemberTreeRekeyJobData>(
+    QUEUE_MEMBER_TREE_REKEY,
+    { batchSize: 1, pollingIntervalSeconds: 5 },
+    async (jobs) => {
+      for (const job of jobs) await handlers.onMemberTreeRekey(job.data);
+    },
+  );
+
   // Nobody is waiting on maintenance, and the ping that queues it arrives every few minutes at most
   // (ARCHITECTURE.md §9), so this polls slowly on purpose — it exists to drain work, not to react.
   await instance.work<HousekeepingJobData>(
@@ -250,6 +297,19 @@ export async function startJobRunner(handlers: {
   );
 
   boss = instance;
+}
+
+/**
+ * Whether a runner is actually attached — read by `GET /api/health` (src/routes/health.ts).
+ *
+ * ARCHITECTURE.md §2 already states the failure mode this answers: "a queue that fails to start doesn't
+ * stop the API serving... uploads report the reason instead of hanging". That's the right behaviour for
+ * a request in flight, and it was also the whole problem — nothing *external* could tell the two states
+ * apart, so an operator watching deploys had no signal that the queue never came up short of triggering
+ * an upload and reading its error.
+ */
+export function isJobRunnerAttached(): boolean {
+  return boss !== null;
 }
 
 export async function stopJobRunner(): Promise<void> {

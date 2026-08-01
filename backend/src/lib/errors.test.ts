@@ -8,11 +8,14 @@ import type { Request, Response } from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
+  AccountSuspendedError,
   ConflictError,
   ForbiddenError,
   NotFoundError,
   MALFORMED_INPUT_MESSAGE,
   QuotaExceededError,
+  ReadOnlyError,
+  UploadTooLargeError,
   describeError,
   errorHandler,
   summarizeError,
@@ -101,6 +104,49 @@ describe('typed application errors', () => {
     expect(body).toMatchObject({
       error: { code: 'QUOTA_EXCEEDED', requiredBytes: 1024, remainingBytes: 512, scope: 'space' },
     });
+  });
+});
+
+// The three refusals added with the per-member controls (DESIGN.md §4.12). What matters about each is not
+// that it answers 403 or 409 — it is that a member turned away can tell *which* wall they hit, because the
+// three have three different remedies and only one of them is anything they can act on themselves.
+describe('the per-member refusals are distinguishable', () => {
+  it('gives suspension its own code, so the app can explain rather than look broken', () => {
+    const { status, body } = respond(new AccountSuspendedError());
+
+    expect(status).toBe(403);
+    expect(body).toMatchObject({ error: { code: 'ACCOUNT_SUSPENDED' } });
+  });
+
+  it('gives read-only its own code, and names what still works', () => {
+    const { status, body } = respond(new ReadOnlyError());
+
+    expect(status).toBe(403);
+    expect(body).toMatchObject({ error: { code: 'READ_ONLY' } });
+    // A refusal that doesn't say what *is* possible reads as an outage (DESIGN.md §6.5).
+    expect(JSON.stringify(body)).toContain('download');
+  });
+
+  // Not a QUOTA_EXCEEDED, and that distinction is the point: over quota means "free something up", this
+  // means "this file is too big however much room you have". The tray states the arithmetic either way.
+  it('carries the two numbers for a file over the per-member ceiling', () => {
+    const { status, body } = respond(new UploadTooLargeError(5_000, 1_024));
+
+    expect(status).toBe(409);
+    expect(body).toMatchObject({
+      error: { code: 'UPLOAD_TOO_LARGE', sizeBytes: 5_000, limitBytes: 1_024 },
+    });
+  });
+
+  it('is three distinct codes, not three spellings of "no"', () => {
+    const codes = [
+      new AccountSuspendedError(),
+      new ReadOnlyError(),
+      new UploadTooLargeError(2, 1),
+      new QuotaExceededError(2, 1),
+    ].map((err) => (respond(err).body as { error: { code: string } }).error.code);
+
+    expect(new Set(codes).size).toBe(4);
   });
 });
 

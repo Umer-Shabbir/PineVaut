@@ -224,6 +224,26 @@ membersRouter.post('/:id/transfer', async (req, res, next) => {
   }
 });
 
+const rekeyStatusSchema = z.object({ jobId: z.uuid(), toUserId: z.string().min(1) });
+
+/**
+ * Progress on a tree transfer's background re-key (`membersService.getRekeyProgress`).
+ *
+ * `:id` is the member the tree came *from* — the same path segment the transfer itself used — so the
+ * dialog that started a transfer can poll this without holding onto anything the transfer response
+ * didn't already give it (the job id and the recipient's id, both already in `TreeTransfer`).
+ */
+membersRouter.get('/:id/transfer-status', async (req, res, next) => {
+  try {
+    const { id } = idParamSchema.parse(req.params);
+    const { jobId, toUserId } = rekeyStatusSchema.parse(req.query);
+    const progress = await membersService.getRekeyProgress(jobId, id, toUserId);
+    res.json({ progress });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // Keeps its name deliberately: from the admin's side this is still "reset this person's password", and it
 // still is one — the stored password is replaced with randomness nobody sees, so the old one stops working
 // at once, and a fresh single-use link is what comes back (ARCHITECTURE.md §5, §8).

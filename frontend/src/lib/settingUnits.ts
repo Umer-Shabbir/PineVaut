@@ -48,6 +48,7 @@ function scalesFor(unit: SettingUnit): Scale[] {
 
 function plainNoun(unit: SettingUnit, value: number): string {
   if (unit === 'days') return value === 1 ? 'day' : 'days';
+  if (unit === 'percent') return '%';
   return '';
 }
 
@@ -89,6 +90,9 @@ export function toBaseUnits(amount: number, scale: string, unit: SettingUnit): n
 export function describeValue(unit: SettingUnit, value: number): string {
   if (unit === 'bytes') return formatBytes(value, 0);
   if (unit === 'count') return String(value);
+  // No scale to pick from (unlike bytes/ms/minutes) — a percentage is already in the one unit anybody
+  // types it in, so this only needs the sign `scaleOptions`/`toEditable` have no scale to add.
+  if (unit === 'percent') return `${value}%`;
 
   const { amount, scale } = toEditable(unit, value);
   // Trim the trailing 's' when the amount is exactly one — "1 days" is the sort of small wrongness

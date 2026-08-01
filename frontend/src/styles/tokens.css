@@ -21,7 +21,13 @@
      --border         decorative hairlines — card edges, table rules, dividers. No contrast floor;
                       these are not UI components, so 1.4.11 does not apply and they stay light.
      --border-strong  the boundary of something you can interact with — inputs, secondary buttons,
-                      checkboxes, radios, switch tracks, the dropzone. Held at >=3:1. */
+                      checkboxes, radios, switch tracks, the dropzone. Held at >=3:1.
+
+   Hardened 2026-08-01: the accent and the neutral ramp (borders, `--raised`/`--sunken`, the two
+   secondary text tokens) all moved a step further from their surface, in both themes. Every pair
+   `tokens.test.ts` checks stayed comfortably clear of its AA floor rather than sitting on it — see
+   the per-token notes below for before/after ratios. Nothing structural changed: same token names,
+   same roles, same "green only where it means something" rule. */
 
 :root {
   color-scheme: light;
@@ -32,38 +38,51 @@
      Deepened 2026-07-28 on review of the built UI: the first pass sat so close to white that the
      layering was theoretical — the page barely read as a shade behind its cards, so panels floated
      with nothing to float against. `--surface` stays pure white, and everything behind it steps back
-     properly. Page-against-card separation went 1.034 → 1.091, card-against-hover 1.098 → 1.184. */
+     properly. Page-against-card separation went 1.034 → 1.091, card-against-hover 1.098 → 1.184.
+
+     Hardened again 2026-08-01: `--raised`/`--sunken` step back a touch further still, for the same
+     reason — a household running this on a dim laptop screen was reading the deepest two steps as one. */
   --bg: #f4f5f7;
   --surface: #ffffff;
-  --raised: #eaecef;
-  --sunken: #e2e5ea;
+  --raised: #e6e8ec;
+  --sunken: #dfe2e8;
 
   /* ink */
   --text: #17181b;
-  --text-secondary: #55575e;
+  /* Hardened 2026-08-01 alongside the neutrals above, one notch darker than v2's #55575e — kept the
+     ratio comfortably clear of the 4.5:1 floor rather than sitting on it. */
+  --text-secondary: #51535a;
   /* Darkened with the surfaces above, not by taste: muted text has to keep 4.5:1 against the darkest
      surface it lands on, which is now `--sunken`. This is the lightest value that still does. */
-  --text-muted: #64666d;
+  --text-muted: #5e6067;
 
   /* lines — see the note above on why there are two.
-     `--border` was hardened in the same pass (1.237 → 1.414 against a card). A hairline that can only
-     just be seen is not restraint, it is a table whose rows run together. */
-  --border: #d6d9df;
-  --border-strong: #83868e;
+     `--border` was hardened in the same pass (1.237 → 1.414 against a card), and again 2026-08-01
+     (1.414 → 1.60). A hairline that can only just be seen is not restraint, it is a table whose rows
+     run together. */
+  --border: #c7cdd6;
+  /* Hardened 2026-08-01: 3.64:1 → 4.30:1 against `--surface`, comfortably clear of the 3:1 floor
+     WCAG 1.4.11 asks of a control's boundary rather than sitting just above it. */
+  --border-strong: #767a84;
 
-  /* accent — the only place green appears */
-  --accent: #067a55;
-  --accent-hover: #056848;
-  --accent-pressed: #04533a;
-  --accent-tint: #ebf7f1;
-  --accent-tint-border: #c2e5d5;
+  /* accent — the only place green appears.
+     Hardened 2026-08-01: one step deeper and a touch more saturated (5.35:1 → 7.18:1 against
+     `--surface`), so the accent reads as more assertive without leaving the AA-clear range v2 aimed
+     for. `--accent-hover`/`--accent-pressed` move down the same ramp in step. */
+  --accent: #046449;
+  --accent-hover: #035940;
+  --accent-pressed: #023a2c;
+  --accent-tint: #e6f5ee;
+  --accent-tint-border: #b9ddc9;
   /* label colour for text/icons sitting ON an accent fill. Exists because this cannot be a
      hard-coded white: in dark mode the accent is a bright green and white on it is ~1.9:1. */
   --accent-on: #ffffff;
 
-  /* semantic, each with a tint background and an on-* label where it is used as a fill */
-  --success: #067a55;
-  --success-tint: #ebf7f1;
+  /* semantic, each with a tint background and an on-* label where it is used as a fill.
+     `--success` mirrors `--accent` (2026-08-01: same hardening, same reasoning) — the two have always
+     shared a value, and drifting them apart here would be a new distinction nobody asked for. */
+  --success: #046449;
+  --success-tint: #e6f5ee;
   --warning: #8a5a00;
   --warning-tint: #fdf5e6;
   --danger: #c0261c;
@@ -137,7 +156,7 @@
      non-white backdrop (a hovered table row, an accent panel) can set --focus-ring-offset
      locally and keep the gap invisible instead of punching a white hole in the background.
      4px total, down from the previous 7px: crisper, and still far above the 3:1 that
-     WCAG 1.4.11 asks of a focus indicator (accent on surface is 5.35:1). */
+     WCAG 1.4.11 asks of a focus indicator (accent on surface is 7.18:1, hardened 2026-08-01). */
   --focus-ring-offset: var(--surface);
   --focus-ring: 0 0 0 2px var(--focus-ring-offset), 0 0 0 4px var(--accent);
   --focus-ring-danger: 0 0 0 2px var(--focus-ring-offset), 0 0 0 4px var(--danger);
@@ -173,27 +192,34 @@
 :root[data-theme='dark'] {
   color-scheme: dark;
 
+  /* Hardened 2026-08-01, same direction as light: `--raised`/`--sunken` step further from `--surface`
+     so the two darkest layers stay tellable apart. */
   --bg: #0c0d0f;
   --surface: #14161a;
-  --raised: #1c1f24;
-  --sunken: #101215;
+  --raised: #1e2126;
+  --sunken: #0a0b0d;
 
   --text: #f0f1f3;
-  --text-secondary: #a9adb5;
-  --text-muted: #84868d;
+  /* Hardened 2026-08-01, in step with the light theme's `--text-secondary`/`--text-muted` move. */
+  --text-secondary: #b1b5bd;
+  --text-muted: #8c8e96;
 
-  --border: #24272d;
-  --border-strong: #676970;
+  /* Hardened 2026-08-01 (1.21:1 → 1.43:1 against `--surface`) — decorative, so no floor applies, but
+     quieter than AA permits was never the goal. */
+  --border: #2c2f36;
+  /* Hardened 2026-08-01: 3.30:1 → 4.53:1 against `--surface`, the same margin move as light mode's. */
+  --border-strong: #787b83;
 
-  --accent: #3fcb92;
-  --accent-hover: #5fd9a8;
-  --accent-pressed: #2fb07c;
+  /* Hardened 2026-08-01: a touch more saturated, same direction as light mode's accent. */
+  --accent: #5fdca1;
+  --accent-hover: #7ce6b5;
+  --accent-pressed: #46c087;
   --accent-tint: #0f241b;
   --accent-tint-border: #1d4232;
   /* Dark ink on a bright accent. White here would be 1.9:1 — this token exists for this line. */
-  --accent-on: #04140d;
+  --accent-on: #02110b;
 
-  --success: #3fcb92;
+  --success: #5fdca1;
   --success-tint: #0f241b;
   --warning: #e3ad52;
   --warning-tint: #2a2113;

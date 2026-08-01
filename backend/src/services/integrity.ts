@@ -26,10 +26,11 @@
 // real bandwidth, so it is sampled and admin-tunable where the presence half is not.
 import { asc, eq, sql } from 'drizzle-orm';
 import { db } from '@/db';
-import { chunkLocations, chunks, googleAccounts } from '@/db/schema';
+import { chunkLocations, chunks, googleAccounts, nodes } from '@/db/schema';
 import { openChunk, sealedSizeOf } from '@/lib/chunkCrypto';
 import { openSecret } from '@/lib/crypto';
 import { getSetting } from '@/services/settings';
+import { dataKeyFor } from '@/services/userKeys';
 import * as drive from '@/drive/client';
 
 export interface IntegrityReport {
@@ -210,14 +211,29 @@ export async function deepVerifyChunks(limit?: number): Promise<DeepVerifyReport
       id: chunks.id,
       nonce: chunks.nonce,
       checksum: chunks.checksum,
-      keyId: chunks.keyId,
       sizeBytes: chunks.sizeBytes,
+      // Whose data key opens it — every chunk belongs to exactly one node and one owner
+      // (ARCHITECTURE.md §6 "Per-user data keys"), and this is a scan across the whole pool rather than
+      // one member's tree, so the owner has to travel with the row.
+      ownerUserId: nodes.ownerUserId,
     })
     .from(chunks)
+    .innerJoin(nodes, eq(nodes.id, chunks.nodeId))
     // Nulls first is the default for `asc` in Postgres — a chunk that has never been verified is what a
     // pass should reach for before re-checking one that has, and on a fresh pool that is all of them.
     .orderBy(asc(chunks.verifiedAt))
     .limit(sampleSize);
+
+  // One unseal per distinct owner in this batch, not per chunk — a sample is drawn from the whole pool
+  // and will usually repeat owners.
+  const userKeys = new Map<string, Buffer>();
+  async function keyForOwner(ownerUserId: string): Promise<Buffer> {
+    const cached = userKeys.get(ownerUserId);
+    if (cached) return cached;
+    const key = await dataKeyFor(ownerUserId);
+    userKeys.set(ownerUserId, key);
+    return key;
+  }
 
   for (const chunk of candidates) {
     const locations = await db
@@ -254,7 +270,8 @@ export async function deepVerifyChunks(limit?: number): Promise<DeepVerifyReport
       }
 
       try {
-        openChunk(chunk.id, chunk.keyId, blob, chunk.nonce, chunk.checksum);
+        const userKey = await keyForOwner(chunk.ownerUserId);
+        openChunk(userKey, chunk.id, blob, chunk.nonce, chunk.checksum);
         good += 1;
       } catch {
         bad.push({ id: location.id, accountId: location.accountId, remotePath: location.remotePath });

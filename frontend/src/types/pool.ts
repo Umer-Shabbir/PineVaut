@@ -64,10 +64,23 @@ export interface ConsentScreenSignal {
   shortestLifetimeDays: number | null;
 }
 
+/**
+ * The two admin-set alert thresholds the Overview needs but has no other way to read
+ * (`settings.accountNearFullPercent`, `settings.underReplicatedWarnCount`; Design.md §4.12 "the eyes").
+ * `/api/settings` stays admin-only, so these travel here the same way `allocation.warnAtPercent` does.
+ */
+export interface PoolAlertThresholds {
+  /** A pooled Drive's own usage, as a share of its own total capacity, before it is flagged. */
+  accountNearFullPercent: number;
+  /** Under-replicated files tolerated before the Overview raises a banner about them. */
+  underReplicatedWarnCount: number;
+}
+
 export interface PoolReport {
   allocation: PoolAllocation;
   headroom: PoolHeadroom;
   consentScreen: ConsentScreenSignal;
+  alerts: PoolAlertThresholds;
 }
 
 /**

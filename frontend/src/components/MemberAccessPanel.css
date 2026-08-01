@@ -1,0 +1,66 @@
+.pv-member-access {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.pv-member-access__current {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.pv-member-access__control {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  align-items: flex-start;
+}
+
+/* Every control says its own consequence, so the help text is load-bearing rather than decorative — it gets
+   body line-height rather than the tighter metadata treatment. */
+.pv-member-access__help {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: var(--leading-body);
+  color: var(--text-muted);
+}
+
+.pv-member-access__limits {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+}
+
+.pv-member-access__limits-label {
+  margin: 0;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+/* Same amount-and-unit proportions as the allowance editor, so the three read as one idiom. */
+.pv-member-access__row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+
+.pv-member-access__amount {
+  flex: 1;
+}
+
+.pv-member-access__unit {
+  flex: 0 0 100px;
+  width: 100px;
+}
+
+.pv-member-access__save {
+  display: flex;
+  justify-content: flex-end;
+}

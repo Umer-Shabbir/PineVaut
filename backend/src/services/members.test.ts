@@ -26,7 +26,7 @@ vi.mock('@/jobs/queue', () => ({
     'trash-purge',
     'metadata-backup',
     'integrity-scan',
-    'key-rewrap',
+    'token-rewrap',
   ],
 }));
 
@@ -465,5 +465,56 @@ describe('reissueMemberInvite', () => {
     await expect(describeInvite(second.url.split('/invite/')[1])).resolves.toMatchObject({
       displayName: 'Reset Twice',
     });
+  });
+});
+
+// ── transferMemberTree — the bug an app-wide audit found ──────────────────────────────────────────
+//
+// Per-member data keys (ARCHITECTURE.md §6) mean this function can no longer just flip
+// `owner_user_id`: a chunk's ciphertext stays sealed under the *departing* member's key, and the
+// recipient's own key can never open it. The fix stamps every moved node with
+// `pending_rekey_from_user_id` and queues a background job (`src/jobs/memberTreeRekey.ts`) to catch the
+// ciphertext up — this only covers that the ownership-and-marker half is correct; the actual re-key
+// crypto is covered separately in `storage.test.ts`'s "rekeyMemberTree" suite, where a real sealed
+// chunk and a real Drive mock are already set up.
+describe('transferMemberTree — ownership moves, and the ciphertext is marked to catch up', () => {
+  it('stamps every moved node so the recipient cannot read it until the background job runs', async () => {
+    const fromId = (await signUp('transfer-from', 'Handing Over')).id;
+    const toId = (await signUp('transfer-to', 'Receiving')).id;
+    adHocIds.push(fromId, toId);
+    const nodeId = await addStoredFile(fromId, [poolAccountA, poolAccountB]);
+
+    const report = await membersService.transferMemberTree(fromId, toId);
+
+    expect(report.files).toBe(1);
+    expect(report.rekeyJobId).not.toBeNull();
+
+    // Ownership is real and immediate...
+    const [node] = await db
+      .select({ ownerUserId: nodes.ownerUserId, pendingRekeyFromUserId: nodes.pendingRekeyFromUserId })
+      .from(nodes)
+      .where(eq(nodes.id, nodeId));
+    expect(node.ownerUserId).toBe(toId);
+    // ...but the marker says its bytes are not actually theirs to open yet — this is the fact the
+    // original bug silently dropped.
+    expect(node.pendingRekeyFromUserId).toBe(fromId);
+
+    // The re-key job was queued, not run inline (golden rule §2 #7) — `enqueue` is mocked in this file,
+    // so nothing about the ciphertext actually changes here; that path is `storage.test.ts`'s job.
+    expect(enqueue).toHaveBeenCalledWith('member-tree-rekey', expect.objectContaining({ fromUserId: fromId, toUserId: toId }));
+
+    await db.delete(nodes).where(eq(nodes.id, nodeId));
+  });
+
+  it('queues no job and reports no job id for an empty tree', async () => {
+    const fromId = (await signUp('transfer-empty-from', 'Nothing To Give')).id;
+    const toId = (await signUp('transfer-empty-to', 'Receiving Nothing')).id;
+    adHocIds.push(fromId, toId);
+
+    const report = await membersService.transferMemberTree(fromId, toId);
+
+    expect(report.files).toBe(0);
+    expect(report.rekeyJobId).toBeNull();
+    expect(enqueue).not.toHaveBeenCalledWith('member-tree-rekey', expect.anything());
   });
 });

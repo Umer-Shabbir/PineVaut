@@ -10,6 +10,7 @@ import { nodes, spaces, user, users } from '@/db/schema';
 import { ConflictError, NotFoundError } from '@/lib/errors';
 import { createFolder } from '@/services/nodes';
 import * as spacesService from '@/services/spaces';
+import { generateSealedDataKey } from '@/services/userKeys';
 
 const ownerId = `test-${randomUUID()}`;
 const otherOwnerId = `test-${randomUUID()}`;
@@ -26,7 +27,7 @@ async function createTestUser(id: string): Promise<void> {
     email: `${id}@pinevault.test`,
     emailVerified: false,
   });
-  await db.insert(users).values({ id, role: 'member', quotaBytes: QUOTA_BYTES });
+  await db.insert(users).values({ id, role: 'member', quotaBytes: QUOTA_BYTES, dataKeySealed: generateSealedDataKey() });
 }
 
 beforeAll(async () => {

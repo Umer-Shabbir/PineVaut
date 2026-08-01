@@ -15,10 +15,12 @@ import { errorHandler } from '@/lib/errors';
 import { startJobRunner, stopJobRunner } from '@/jobs/queue';
 import { processChunkCleanup, processUpload } from '@/jobs/uploadProcessor';
 import { processAccountEvacuation } from '@/jobs/accountEvacuation';
+import { processMemberTreeRekey } from '@/jobs/memberTreeRekey';
 import { processNodeCopy } from '@/jobs/nodeCopy';
 import { processHousekeeping } from '@/jobs/housekeeping';
 import { processPoolRebalance } from '@/jobs/poolRebalance';
 import { processRestoreDrill } from '@/jobs/restoreDrill';
+import { healthRouter } from '@/routes/health';
 import { nodesRouter } from '@/routes/nodes';
 import { spacesRouter } from '@/routes/spaces';
 import { tusServer } from '@/routes/upload';
@@ -32,9 +34,20 @@ import { meRouter } from '@/routes/me';
 import { cronRouter } from '@/routes/cron';
 import { invitesRouter } from '@/routes/invites';
 import { maintenanceRouter } from '@/routes/maintenance';
+import { setupRouter } from '@/routes/setup';
 import { applyRuntimeSettings, settingsRouter } from '@/routes/settings';
+import { getSetting } from '@/services/settings';
+import { SignUpDisabledError } from '@/lib/errors';
+import { logger } from '@/lib/logger';
+import { sendAlert } from '@/services/alerts';
 
 const app = express();
+
+// Mounted before anything else in this file, on purpose: a health probe (a host's own check, an uptime
+// monitor) should not depend on CORS, the auth-admin closure below, or any other middleware being
+// correct — it is the one route that has to answer even if something else here is misconfigured. No
+// session, and it exposes no user data (src/routes/health.ts, src/services/health.ts).
+app.use('/api/health', healthRouter);
 
 // Response hardening. Small, and each line earns its place rather than being a copied helmet block:
 //
@@ -114,6 +127,31 @@ app.all(/^\/api\/auth\/admin(\/|$)/, (_req, res) => {
   res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Not found.' } });
 });
 
+/**
+ * Public self-signup, gated by `settings.allowSelfSignup` (DESIGN.md §8 "`/signup` stays public",
+ * §11's list of things an admin should be able to turn off).
+ *
+ * Better Auth has its own `emailAndPassword.disableSignUp` option, but it is read once from the object
+ * passed to `betterAuth()` at import time (`ctx.context.options`, verified against the installed
+ * better-auth@1.6.25 `dist/api/routes/sign-up.mjs`) — it has no per-request hook, so it cannot follow a
+ * setting an admin changes at runtime without restarting the process. Gating the route at the Express
+ * layer instead is the same shape already used above for the admin plugin's surface: closed here,
+ * before Better Auth ever sees the request, rather than inside it.
+ *
+ * `403`, not the `404` the admin plugin closure above answers with: that closure is permanent and the
+ * route was never meant to exist on this deployment, where this one is a real, working feature an
+ * admin has switched off — and `disableSignUp`'s own message ("Email and password sign up is not
+ * enabled") is the wording this mirrors. Sign-in is untouched; only account *creation* is gated.
+ */
+app.post('/api/auth/sign-up/email', async (_req, _res, next) => {
+  try {
+    if ((await getSetting('allowSelfSignup')) === 0) throw new SignUpDisabledError();
+    next();
+  } catch (err) {
+    next(err);
+  }
+});
+
 // Better Auth owns raw request bodies for its own routes — must be mounted before express.json().
 app.all('/api/auth/*splat', toNodeHandler(auth));
 
@@ -166,6 +204,7 @@ app.use('/api/reports', reportsRouter);
 app.use('/api/me', meRouter);
 app.use('/api/settings', settingsRouter);
 app.use('/api/maintenance', maintenanceRouter);
+app.use('/api/setup', setupRouter);
 // No session, on purpose: the person accepting an invite has no way to have one, and the signed
 // single-use link is the credential (src/routes/invites.ts, ARCHITECTURE.md §5 "Invite links").
 app.use('/api/invites', invitesRouter);
@@ -175,7 +214,7 @@ app.use('/api/cron', cronRouter);
 app.use(errorHandler);
 
 const server = app.listen(config.apiPort, () => {
-  console.log(`PineVault API listening on port ${config.apiPort}`);
+  logger.info('PineVault API listening', { port: config.apiPort });
 });
 
 // Settings that live in a module variable rather than being read per use — currently just the Drive
@@ -185,11 +224,16 @@ const server = app.listen(config.apiPort, () => {
 // Not awaited before `listen`, and not fatal: every one of these has a documented default, so a
 // database that is still waking up must not keep the API from starting (ARCHITECTURE.md §9).
 applyRuntimeSettings().catch((err: unknown) =>
-  console.warn('Could not apply saved settings at boot; defaults are in use.', err instanceof Error ? err.message : err),
+  logger.warn('Could not apply saved settings at boot; defaults are in use', {
+    error: err instanceof Error ? err.message : String(err),
+  }),
 );
 
 // A queue that won't start is not a reason to refuse to serve: browsing, downloads and the admin
-// screens all still work. Uploads report it honestly instead (src/services/upload.ts).
+// screens all still work. Uploads report it honestly instead (src/services/upload.ts). That silence was
+// exactly ARCHITECTURE.md §2's own gap — "nothing reports that it failed" — so a failure here now also
+// reaches the alert webhook (src/services/alerts.ts), best-effort, for the admin who isn't watching the
+// Overview at the moment their free instance came up broken.
 startJobRunner({
   onUpload: processUpload,
   onChunkCleanup: processChunkCleanup,
@@ -198,16 +242,19 @@ startJobRunner({
   onRestoreDrill: processRestoreDrill,
   onNodeCopy: processNodeCopy,
   onPoolRebalance: processPoolRebalance,
+  onMemberTreeRekey: processMemberTreeRekey,
 })
-  .then(() => console.log('PineVault job runner started'))
+  .then(() => logger.info('PineVault job runner started'))
   .catch((err: unknown) => {
-    console.error('Job runner failed to start; uploads will be refused.', err instanceof Error ? err.message : err);
+    const message = err instanceof Error ? err.message : String(err);
+    logger.error('Job runner failed to start; uploads will be refused', { error: message });
+    void sendAlert('critical', `The background job runner failed to start. Uploads and maintenance will be refused. (${message})`);
   });
 
 // Free hosting stops instances with a signal (ARCHITECTURE.md §9). Draining the queue first stops
 // an in-flight upload job from being cut off between writing chunks to Drive and recording them.
 async function shutdown(signal: string): Promise<void> {
-  console.log(`Received ${signal}, shutting down.`);
+  logger.info('Shutting down', { signal });
   server.close();
   await stopJobRunner();
   process.exit(0);

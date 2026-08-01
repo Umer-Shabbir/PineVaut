@@ -57,7 +57,10 @@ function renderTray(items: UploadItem[], collapsed = false) {
 }
 
 describe('a refused upload', () => {
-  it('states what the file needs and what is left', () => {
+  // Storage reads as unlimited throughout the member-facing UI (cosmetic only — the server-side
+  // allowance and its enforcement are unchanged), so the refusal row no longer states the arithmetic
+  // or names "allowance"/a figure; it just says the upload didn't go through.
+  it('states that the file could not be stored, without naming a figure', () => {
     renderTray([
       item({
         status: 'refused',
@@ -67,43 +70,33 @@ describe('a refused upload', () => {
       }),
     ]);
 
-    // Both figures present, so the member can see the size of the problem rather than just being told no.
-    // Built with `formatBytes` rather than hard-coded, so this asserts the sentence and not the number
-    // formatting, which belongs to that helper.
-    const text = rowTextFor('holiday-video.mp4');
-    expect(text).toContain(`needs ${formatBytes(900 * MIB)}`);
-    expect(text).toContain(`${formatBytes(120 * MIB)} remains`);
+    // The refusal sentence itself (not the row's own file-size label, which legitimately still shows).
+    const refusalText = screen.getByText(/couldn't be stored right now/).textContent ?? '';
+    expect(refusalText).not.toContain(formatBytes(120 * MIB));
+    expect(refusalText).not.toMatch(/allowance/);
   });
 
-  it('names the whole allowance when that is the limit that ran out, and offers no false remedy', () => {
+  it('offers no space-specific advice when the account is the scope', () => {
     renderTray([
       item({ status: 'refused', requiredBytes: 900 * MIB, remainingBytes: 120 * MIB, quotaScope: 'account' }),
     ]);
 
-    expect(screen.getByText(/in your allowance/)).toBeTruthy();
-    expect(screen.queryByText(/in this space/)).toBeNull();
-    // Nothing the member can do about the admin's figure, so the space advice must not appear here.
-    expect(screen.queryByText(/Raise the amount set aside/)).toBeNull();
+    expect(screen.queryByText(/Try another space/)).toBeNull();
   });
 
-  it('names the space when that is the tighter limit, and says what can be done about it', () => {
+  it('offers to try another space when that is the scope, without naming a limit', () => {
     renderTray([
       item({ status: 'refused', requiredBytes: 900 * MIB, remainingBytes: 120 * MIB, quotaScope: 'space' }),
     ]);
 
-    expect(screen.getByText(/in this space/)).toBeTruthy();
-    // This one the member set themselves, so it comes with a way forward (Design.md §5).
-    expect(screen.getByText(/Raise the amount set aside for it, or pick another space/)).toBeTruthy();
-    expect(screen.queryByText(/in your allowance/)).toBeNull();
+    expect(screen.getByText(/Try another space, or try again shortly/)).toBeTruthy();
+    expect(screen.queryByText(/allowance/)).toBeNull();
   });
 
-  it('falls back to the file size when the server sent no arithmetic', () => {
+  it('reads the same way when the server sent no arithmetic', () => {
     renderTray([item({ status: 'refused', sizeBytes: 300 * MIB })]);
 
-    // A refusal with no numbers is still a refusal that has to read as a sentence.
-    const text = rowTextFor('holiday-video.mp4');
-    expect(text).toContain(`needs ${formatBytes(300 * MIB)}`);
-    expect(text).toContain(`${formatBytes(0)} remains`);
+    expect(screen.getByText(/couldn't be stored right now/)).toBeTruthy();
   });
 
   it('offers no progress bar and no controls, because it never started', () => {

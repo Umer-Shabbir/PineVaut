@@ -41,11 +41,13 @@ vi.mock('@/jobs/queue', () => ({
   HOUSEKEEPING_TASKS: [
     'rebuild-scan',
     'token-check',
+    'capacity-refresh',
+    'eol-lifecycle',
     'reservation-sweep',
     'trash-purge',
     'metadata-backup',
     'integrity-scan',
-    'key-rewrap',
+    'token-rewrap',
   ],
 }));
 
@@ -59,7 +61,9 @@ const { assertPoolIsolated, reapStrayTestFixtures, removeTestOwner } = await imp
 const storage = await import('@/services/storage');
 const uploadService = await import('@/services/upload');
 const accountLinks = await import('@/services/accountLinks');
+const accountsService = await import('@/services/accounts');
 const spacesService = await import('@/services/spaces');
+const { generateSealedDataKey } = await import('@/services/userKeys');
 
 const ownerId = `test-${randomUUID()}`;
 const PLAINTEXT_BYTES = 2048;
@@ -138,7 +142,7 @@ beforeAll(async () => {
     email: `${ownerId}@pinevault.test`,
     emailVerified: false,
   });
-  await db.insert(users).values({ id: ownerId, role: 'member', quotaBytes: ONE_GIB });
+  await db.insert(users).values({ id: ownerId, role: 'member', quotaBytes: ONE_GIB, dataKeySealed: generateSealedDataKey() });
   spaceId = (await spacesService.ensureStarterSpace(ownerId)).id;
   accountA = await addAccount();
   accountB = await addAccount();
@@ -392,5 +396,122 @@ describe('abandoned-reservation sweep — ARCHITECTURE.md §8', () => {
 
     const [node] = await db.select({ state: nodes.state }).from(nodes).where(eq(nodes.id, fresh));
     expect(node.state).toBe('pending');
+  });
+});
+
+describe('Drive lifecycle — ARCHITECTURE.md §7 "Drive lifecycle"', () => {
+  it('leaves a Drive with no end-of-life date alone', async () => {
+    const untouched = await addAccount();
+
+    const report = await accountsService.runEolLifecycle();
+
+    expect(enqueue).not.toHaveBeenCalledWith('account-evacuation', expect.objectContaining({ googleAccountId: untouched }));
+
+    const [row] = await db.select({ status: googleAccounts.status }).from(googleAccounts).where(eq(googleAccounts.id, untouched));
+    expect(row.status).toBe('active');
+    void report;
+
+    await db.delete(googleAccounts).where(eq(googleAccounts.id, untouched));
+  });
+
+  it('starts evacuating a Drive whose end-of-life date has arrived and holds a copy', async () => {
+    const departing = await addAccount();
+    await db
+      .update(googleAccounts)
+      .set({ eolAt: new Date(Date.now() - 24 * 60 * 60 * 1000) })
+      .where(eq(googleAccounts.id, departing));
+    const file = await addFile('ready');
+    await addChunk(file, [departing, accountB]);
+
+    const report = await accountsService.runEolLifecycle();
+
+    expect(report.started).toBeGreaterThanOrEqual(1);
+    const [row] = await db.select({ status: googleAccounts.status }).from(googleAccounts).where(eq(googleAccounts.id, departing));
+    expect(row.status).toBe('leaving');
+
+    await db.delete(nodes).where(eq(nodes.id, file));
+    // The evacuation itself is the account-evacuation job's own concern (accountEvacuation.test.ts, if it
+    // exists) — undo the "leaving" mark here rather than running that job, so this Drive can be dropped.
+    await db.update(googleAccounts).set({ status: 'active' }).where(eq(googleAccounts.id, departing));
+    await db.delete(googleAccounts).where(eq(googleAccounts.id, departing));
+  });
+
+  it('removes a due Drive outright when it already holds nothing', async () => {
+    const empty = await addAccount();
+    await db
+      .update(googleAccounts)
+      .set({ eolAt: new Date(Date.now() - 24 * 60 * 60 * 1000) })
+      .where(eq(googleAccounts.id, empty));
+
+    const report = await accountsService.runEolLifecycle();
+
+    expect(report.finished).toBeGreaterThanOrEqual(1);
+    const rows = await db.select({ id: googleAccounts.id }).from(googleAccounts).where(eq(googleAccounts.id, empty));
+    expect(rows).toHaveLength(0);
+  });
+
+  it('defers rather than throwing when the rest of the pool has no room to rebuild the copies', async () => {
+    // The pool in this file is exactly two Drives, so removing one of them can never satisfy the replica
+    // count — the same refusal `beginAccountRemoval` gives an admin pressing the button, caught here instead.
+    const file = await addFile('ready');
+    await addChunk(file, [accountA, accountB]);
+    await db
+      .update(googleAccounts)
+      .set({ eolAt: new Date(Date.now() - 24 * 60 * 60 * 1000) })
+      .where(eq(googleAccounts.id, accountA));
+
+    const report = await accountsService.runEolLifecycle();
+
+    expect(report.deferred).toBeGreaterThanOrEqual(1);
+    const [row] = await db.select({ status: googleAccounts.status }).from(googleAccounts).where(eq(googleAccounts.id, accountA));
+    expect(row.status).toBe('active');
+
+    await db.delete(nodes).where(eq(nodes.id, file));
+    await db.update(googleAccounts).set({ eolAt: null }).where(eq(googleAccounts.id, accountA));
+  });
+
+  it('ignores a Drive already leaving the pool, rather than double-queuing its evacuation', async () => {
+    const alreadyLeaving = await addAccount();
+    await db
+      .update(googleAccounts)
+      .set({ eolAt: new Date(Date.now() - 24 * 60 * 60 * 1000), status: 'leaving' })
+      .where(eq(googleAccounts.id, alreadyLeaving));
+    enqueue.mockClear();
+
+    await accountsService.runEolLifecycle();
+
+    expect(enqueue).not.toHaveBeenCalledWith(
+      'account-evacuation',
+      expect.objectContaining({ googleAccountId: alreadyLeaving }),
+    );
+
+    await db.update(googleAccounts).set({ status: 'active' }).where(eq(googleAccounts.id, alreadyLeaving));
+    await db.delete(googleAccounts).where(eq(googleAccounts.id, alreadyLeaving));
+  });
+});
+
+describe('setAccountEol — ARCHITECTURE.md §7 "Drive lifecycle"', () => {
+  it('sets and clears a planned end of life', async () => {
+    const account = await addAccount();
+    const date = new Date('2027-01-01T00:00:00Z');
+
+    await accountsService.setAccountEol(account, date);
+    let [row] = await db.select({ eolAt: googleAccounts.eolAt }).from(googleAccounts).where(eq(googleAccounts.id, account));
+    expect(row.eolAt?.toISOString()).toBe(date.toISOString());
+
+    await accountsService.setAccountEol(account, null);
+    [row] = await db.select({ eolAt: googleAccounts.eolAt }).from(googleAccounts).where(eq(googleAccounts.id, account));
+    expect(row.eolAt).toBeNull();
+
+    await db.delete(googleAccounts).where(eq(googleAccounts.id, account));
+  });
+
+  it('refuses to set a date on a Drive already leaving the pool', async () => {
+    const leaving = await addAccount();
+    await db.update(googleAccounts).set({ status: 'leaving' }).where(eq(googleAccounts.id, leaving));
+
+    await expect(accountsService.setAccountEol(leaving, new Date())).rejects.toThrow(/already leaving/);
+
+    await db.delete(googleAccounts).where(eq(googleAccounts.id, leaving));
   });
 });

@@ -19,6 +19,7 @@ import type { ChunkCleanupJobData, UploadJobData } from '@/jobs/queue';
 import { getSetting } from '@/services/settings';
 import * as storage from '@/services/storage';
 import * as uploadService from '@/services/upload';
+import { dataKeyFor } from '@/services/userKeys';
 
 /**
  * A chunk id is minted here rather than by the database because it is an *input* to the encryption
@@ -72,6 +73,7 @@ export async function processUpload(data: UploadJobData): Promise<void> {
     // Read once per job rather than per chunk: a file has to be split at one consistent size, and an
     // admin saving the setting mid-upload must not produce a file whose chunks disagree.
     const chunkSize = await getSetting('chunkSizeBytes');
+    const userKey = await dataKeyFor(node.ownerUserId);
 
     const chunkCount = Math.max(Math.ceil(totalBytes / chunkSize), 1);
     const stored: storage.StoredChunk[] = [];
@@ -82,7 +84,7 @@ export async function processUpload(data: UploadJobData): Promise<void> {
       const plaintext = buffer.subarray(0, bytesRead);
 
       const chunkId = newChunkId();
-      const sealed = sealChunk(chunkId, plaintext);
+      const sealed = sealChunk(userKey, chunkId, plaintext);
       const placements = await storage.placeChunk(chunkId, sealed.blob);
       placed.push(...placements);
 
@@ -92,7 +94,6 @@ export async function processUpload(data: UploadJobData): Promise<void> {
         sizeBytes: sealed.sizeBytes,
         nonce: sealed.nonce,
         checksum: sealed.checksum,
-        keyId: sealed.keyId,
         placements,
         storedBytes: sealed.blob.length,
       });

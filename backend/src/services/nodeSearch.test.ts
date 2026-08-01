@@ -18,6 +18,7 @@ import * as nodesService from '@/services/nodes';
 import { lensQuery, searchNodes } from '@/services/nodeSearch';
 import { ensureStarterSpace } from '@/services/spaces';
 import { reserveUpload } from '@/services/upload';
+import { generateSealedDataKey } from '@/services/userKeys';
 
 const ownerId = `test-${randomUUID()}`;
 const strangerId = `test-${randomUUID()}`;
@@ -37,7 +38,7 @@ async function createTestUser(id: string): Promise<string> {
     email: `${id}@pinevault.test`,
     emailVerified: false,
   });
-  await db.insert(users).values({ id, role: 'member', quotaBytes: 100_000_000 });
+  await db.insert(users).values({ id, role: 'member', quotaBytes: 100_000_000, dataKeySealed: generateSealedDataKey() });
   return (await ensureStarterSpace(id)).id;
 }
 

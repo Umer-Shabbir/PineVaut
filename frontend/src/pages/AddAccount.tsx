@@ -248,6 +248,7 @@ export default function AddAccount() {
       ]}
       onNavigateBreadcrumb={() => navigate('/accounts')}
       onUploadClick={() => {}}
+      maintenanceMode={user.maintenanceMode}
     >
       <div className="pv-add-account">
         <PageHeader

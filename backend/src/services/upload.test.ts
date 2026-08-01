@@ -9,6 +9,7 @@ import { jobs, nodes, spaces, user, users } from '@/db/schema';
 import { QuotaExceededError } from '@/lib/errors';
 import { reserveUpload } from '@/services/upload';
 import { createSpace, ensureStarterSpace } from '@/services/spaces';
+import { generateSealedDataKey } from '@/services/userKeys';
 
 // Two members so the two limits can be tested independently: one runs out of account allowance,
 // the other has plenty of it but caps a space. Sharing a member would let the first tests exhaust
@@ -34,7 +35,7 @@ async function createTestUser(id: string, quotaBytes: number): Promise<string> {
     email: `${id}@pinevault.test`,
     emailVerified: false,
   });
-  await db.insert(users).values({ id, role: 'member', quotaBytes });
+  await db.insert(users).values({ id, role: 'member', quotaBytes, dataKeySealed: generateSealedDataKey() });
   return (await ensureStarterSpace(id)).id;
 }
 

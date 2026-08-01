@@ -10,6 +10,12 @@ interface TopbarProps {
   onNavigateBreadcrumb: (id: string | null) => void;
   onMenuToggle: () => void;
   onUploadClick: () => void;
+  /**
+   * False for a member an admin has made read-only (Design.md §4.12). The button is **absent** rather than
+   * disabled: a disabled primary action invites the member to work out what they did wrong, where its absence
+   * plus the notice on the page says the thing that is actually true. The server refuses uploads regardless.
+   */
+  canUpload?: boolean;
   activeUploadCount: number;
   hasUnseenFailure?: boolean;
   onActivityClick: () => void;
@@ -57,6 +63,7 @@ export function Topbar({
   onNavigateBreadcrumb,
   onMenuToggle,
   onUploadClick,
+  canUpload = true,
   activeUploadCount,
   hasUnseenFailure = false,
   onActivityClick,
@@ -114,11 +121,13 @@ export function Topbar({
           onClick={onToggleTheme}
         />
 
-        <div className="pv-topbar__upload">
-          <Button size="sm" onClick={onUploadClick}>
-            Upload
-          </Button>
-        </div>
+        {canUpload && (
+          <div className="pv-topbar__upload">
+            <Button size="sm" onClick={onUploadClick}>
+              Upload
+            </Button>
+          </div>
+        )}
       </div>
     </header>
   );

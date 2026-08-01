@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
-import { Meter } from '@/components/Meter';
-import { formatBytes, initials } from '@/lib/format';
+import { initials } from '@/lib/format';
 import type { ResolvedTheme } from '@/types/preferences';
 import type { UserRole } from '@/types/session';
 import './UserMenu.css';
@@ -10,8 +9,6 @@ interface UserMenuProps {
   displayName: string;
   email: string;
   role: UserRole;
-  usedBytes: number;
-  quotaBytes: number;
   theme: ResolvedTheme;
   onToggleTheme: () => void;
   onLogOut: () => void;
@@ -31,8 +28,6 @@ export function UserMenu({
   displayName,
   email,
   role,
-  usedBytes,
-  quotaBytes,
   theme,
   onToggleTheme,
   onLogOut,
@@ -59,9 +54,6 @@ export function UserMenu({
       document.removeEventListener('keydown', handleKeyDown);
     };
   }, [open]);
-
-  const ratio = quotaBytes > 0 ? usedBytes / quotaBytes : 0;
-  const quotaTone = ratio >= 1 ? 'danger' : ratio >= 0.85 ? 'warning' : 'accent';
 
   return (
     <div className="pv-user-menu" ref={rootRef}>
@@ -90,18 +82,6 @@ export function UserMenu({
           <div className="pv-user-menu__panel-identity">
             <p className="pv-user-menu__panel-name">{displayName}</p>
             <p className="pv-user-menu__panel-role">{role === 'admin' ? 'Admin' : 'Member'}</p>
-          </div>
-
-          <div className="pv-user-menu__quota">
-            <Meter
-              value={ratio}
-              tone={quotaTone}
-              size="sm"
-              label={`Storage allowance used by ${displayName}`}
-            />
-            <p className="pv-user-menu__quota-label">
-              {formatBytes(usedBytes)} of {formatBytes(quotaBytes)} used
-            </p>
           </div>
 
           <div className="pv-user-menu__divider" role="separator" />
