@@ -69,25 +69,6 @@ export interface TreeTransfer {
   renamed: { from: string; to: string }[];
   /** Transferred spaces that were carrying a sub-allowance, which is dropped on arrival. */
   allowancesCleared: number;
-  /**
-   * The background job re-keying the transferred files onto their new owner's own data key
-   * (Architecture.md §6 "Per-user data keys"), or null when there was nothing to re-key.
-   *
-   * Ownership above is already real and final the moment this response arrives — the recipient owns
-   * these files, they count against their allowance. What this id tracks is a separate, slower fact:
-   * whether the *ciphertext* on Drive has caught up. Until it finishes, the recipient's own download of
-   * one of these files fails its integrity check, which is why the dialog shows progress before the
-   * report rather than treating this response as the end of the story.
-   */
-  rekeyJobId: string | null;
-}
-
-/** Progress on a tree transfer's background re-key (`GET /api/members/:id/transfer-status`). */
-export interface TreeTransferRekeyProgress {
-  status: 'queued' | 'active' | 'completed' | 'failed';
-  /** Files still waiting to be re-keyed. 0 once the job is done. */
-  remaining: number;
-  error: string | null;
 }
 
 /**

@@ -2,9 +2,10 @@
 //
 // Two properties earn a test, and both are about what a restore would find rather than about the happy path:
 //
-//   1. **It contains what a vault cannot be rebuilt without** — the chunk's nonce and key label above all,
-//      because those exist nowhere else and no amount of ciphertext on Drive substitutes for them (§6 "The
-//      database is the other half of the key").
+//   1. **It contains what a vault cannot be rebuilt without** — the chunk map above all (which opaque Drive
+//      file id holds which chunk, in which order, and its checksum), because a chunk on Drive is an anonymous
+//      blob without it: nothing about the file it belongs to, or where it goes in the sequence, is written
+//      down anywhere else.
 //   2. **It contains no credentials.** No password hashes, no sessions. That is a deliberate exclusion, and
 //      the kind that quietly stops being true when somebody adds a table to the dump — so it is asserted.
 //
@@ -34,7 +35,6 @@ vi.mock('@/drive/client', () => ({
 const { db, pool } = await import('@/db');
 const { chunks, nodes, users } = await import('@/db/schema');
 const { openBackup } = await import('@/lib/backupCrypto');
-const { sealChunk } = await import('@/lib/chunkCrypto');
 const { removeTestOwner } = await import('@/lib/testFixtures');
 const backup = await import('@/services/metadataBackup');
 const spacesService = await import('@/services/spaces');
@@ -48,7 +48,7 @@ let ownerId = '';
 let spaceId = '';
 let folderId = '';
 let fileId = '';
-let chunkNonce = '';
+let chunkChecksum = '';
 
 beforeAll(async () => {
   // A real signed-up account, so there genuinely *is* an argon2 hash in the database for the exclusion
@@ -82,18 +82,14 @@ beforeAll(async () => {
     .returning({ id: nodes.id });
   fileId = file.id;
 
-  const { dataKeyFor } = await import('@/services/userKeys');
-  const userKey = await dataKeyFor(realId);
   const chunkId = randomUUID();
-  const sealed = sealChunk(userKey, chunkId, Buffer.alloc(1024, 3));
-  chunkNonce = sealed.nonce;
+  chunkChecksum = randomUUID().replace(/-/g, '').repeat(2).slice(0, 64);
   await db.insert(chunks).values({
     id: chunkId,
     nodeId: file.id,
     index: 0,
-    sizeBytes: sealed.sizeBytes,
-    nonce: sealed.nonce,
-    checksum: sealed.checksum,
+    sizeBytes: 1024,
+    checksum: chunkChecksum,
   });
 
   await db.update(users).set({ quotaBytes: ONE_GIB }).where(eq(users.id, realId));
@@ -108,16 +104,11 @@ describe('buildMetadataDump', () => {
   it('carries the things that exist nowhere else', async () => {
     const dump = await backup.buildMetadataDump();
 
-    const chunk = (dump.tables.chunks as { nonce: string }[]).find((c) => c.nonce === chunkNonce);
-    // The IV. Without it the ciphertext on Drive is unopenable even with the owning member's data key
-    // unsealed — which is the sentence this whole feature exists because of.
+    // The checksum. Without it, a chunk read back off Drive can be an anonymous blob of the right length
+    // and the wrong bytes with nothing to catch it — which is the sentence this whole feature exists
+    // because of: the chunk map is the only place that says what a chunk's bytes are supposed to be.
+    const chunk = (dump.tables.chunks as { checksum: string }[]).find((c) => c.checksum === chunkChecksum);
     expect(chunk).toBeDefined();
-
-    // The member's own sealed data key. Without it there is no key to derive a chunk's key from at all,
-    // even with the master key and every chunk row intact (ARCHITECTURE.md §6 "Per-user data keys") —
-    // this table carrying that column is what makes a metadata-only restore able to decrypt anything.
-    const user = (dump.tables.users as { id: string; dataKeySealed: string }[]).find((u) => u.id === ownerId);
-    expect(user?.dataKeySealed).toBeTruthy();
 
     expect(dump.format).toBe(backup.DUMP_FORMAT);
     expect(dump.counts.chunks).toBeGreaterThan(0);

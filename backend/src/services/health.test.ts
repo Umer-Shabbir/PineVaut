@@ -13,7 +13,6 @@ const { googleAccounts, user, users } = await import('@/db/schema');
 const { sealSecret } = await import('@/lib/crypto');
 const { assertPoolIsolated, reapStrayTestFixtures, removeTestOwner } = await import('@/lib/testFixtures');
 const { getHealthReport } = await import('@/services/health');
-const { generateSealedDataKey } = await import('@/services/userKeys');
 
 const ownerId = `test-${randomUUID()}`;
 const ONE_GIB = 1024 ** 3;
@@ -40,7 +39,7 @@ beforeAll(async () => {
     email: `${ownerId}@pinevault.test`,
     emailVerified: false,
   });
-  await db.insert(users).values({ id: ownerId, role: 'admin', quotaBytes: ONE_GIB, dataKeySealed: generateSealedDataKey() });
+  await db.insert(users).values({ id: ownerId, role: 'admin', quotaBytes: ONE_GIB });
 });
 
 afterAll(async () => {

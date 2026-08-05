@@ -9,23 +9,18 @@
 // A keyring is the way out, and it is deliberately the smallest one that works:
 //
 //   - **One key is active.** It seals everything new, and its label is recorded as a prefix on the
-//     sealed string — a pooled Drive's OAuth token, or a member's own data key (`users.data_key_sealed`,
-//     `src/services/userKeys.ts`).
+//     sealed string — a pooled Drive's OAuth token.
 //   - **Retired keys stay readable.** They open what they sealed and seal nothing.
 //   - **The label is not a secret and is not key material.** It names an environment entry. Nothing
 //     here weakens §2 #6: the keys themselves still come only from the environment.
 //
-// **What this keyring no longer protects, since 2026-08-01:** file-chunk content. Each member's own data
-// key (generated once at signup, sealed under this keyring, never regenerated) is what every one of
-// their chunk keys derives from now — the master key never touches a chunk directly, and a chunk carries
-// no key label of its own any more (there is nothing here to rotate it onto). Losing the whole database
-// still leaves every chunk on Drive unreadable, same as before; what changed is *which* key a chunk's
-// derivation starts from.
+// **What this keyring never protects, since 2026-08-05:** file-chunk content. Files are not encrypted at
+// all (decided with the user; see `src/lib/chunking.ts`) — a chunk on Drive is stored exactly as it was
+// received, so there is no per-chunk key of any kind for this keyring to seal or rotate.
 //
-// Rotation of what this keyring *does* still cover — a pooled Drive's token, a member's data key — is an
-// ordinary background job (`token-rewrap`, src/jobs/housekeeping.ts, src/services/keyRotation.ts) that
-// re-seals both under the active key. It is cheap: a few short strings in Postgres, no Drive traffic and
-// no chunk ever read or re-uploaded.
+// Rotation of what this keyring *does* still cover — a pooled Drive's token — is an ordinary background
+// job (`token-rewrap`, src/jobs/housekeeping.ts, src/services/keyRotation.ts) that re-seals it under the
+// active key. It is cheap: a few short strings in Postgres, no Drive traffic.
 import { hkdfSync } from 'node:crypto';
 import { config } from '@/lib/config';
 
@@ -147,11 +142,8 @@ export function keyFor(keyId: string): Buffer {
 }
 
 /**
- * Derives a purpose-bound subkey from one keyring entry.
- *
- * Centralised here so both sealing layers derive the same way from the same place: chunk content
- * (`src/lib/chunkCrypto.ts`, salted per chunk id) and stored Google tokens (`src/lib/crypto.ts`).
- * HKDF-SHA256 from stock Node `crypto` — nothing homemade (AGENTS.md §2 #9).
+ * Derives a purpose-bound subkey from one keyring entry — used for stored Google tokens
+ * (`src/lib/crypto.ts`). HKDF-SHA256 from stock Node `crypto` — nothing homemade (AGENTS.md §2 #9).
  */
 export function deriveKey(keyId: string, salt: Buffer, info: string): Buffer {
   return Buffer.from(hkdfSync('sha256', keyFor(keyId), salt, info, KEY_BYTES));

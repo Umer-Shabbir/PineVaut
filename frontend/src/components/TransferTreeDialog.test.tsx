@@ -45,7 +45,6 @@ function transfer(overrides: Partial<TreeTransfer> = {}): TreeTransfer {
     overBytes: 0,
     renamed: [],
     allowancesCleared: 0,
-    rekeyJobId: null,
     ...overrides,
   };
 }

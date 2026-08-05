@@ -1,36 +1,32 @@
-// Rotating the master key — the Google-token half only (ARCHITECTURE.md §6 "Rotating the master
-// key", §9 "Secrets").
+// Rotating the master key — pooled Drives' stored OAuth tokens (ARCHITECTURE.md §6 "Rotating the
+// master key", §9 "Secrets").
 //
-// File chunks no longer go through this at all: each member's file-encryption key is generated once at
-// signup and never regenerated (decided with the user, 2026-08-01 — see `src/services/userKeys.ts`,
-// `src/lib/chunkCrypto.ts`). What still can rotate is the *master* key that seals those per-member keys
-// (and a pooled Drive's stored OAuth tokens) at rest — the keyring (`src/lib/keyring.ts`) still supports
+// File content is not encrypted at all (decided with the user, 2026-08-05 — see `src/lib/chunking.ts`),
+// so there is nothing on that side to rotate. What still can rotate is the *master* key that seals a
+// pooled Drive's stored OAuth tokens at rest — the keyring (`src/lib/keyring.ts`) still supports
 // retiring one master key label for a new one, exactly as it always has:
 //
 //   1. Generate a new key, give it a new label, put the old key under its own label in
 //      `MASTER_ENCRYPTION_KEYS_RETIRED`, set the new one as `MASTER_ENCRYPTION_KEY` with
 //      `MASTER_ENCRYPTION_KEY_ID`, and restart. **Nothing is unreadable at this point.**
-//   2. `token-rewrap` runs on the housekeeping ping and re-seals every stored secret still on a retired
-//      key — pooled Drives' OAuth tokens and members' own data keys alike — onto the new one. Cheap: a
-//      few short strings in Postgres, no Drive traffic.
+//   2. `token-rewrap` runs on the housekeeping ping and re-seals every stored token still on a retired
+//      key onto the new one. Cheap: a few short strings in Postgres, no Drive traffic.
 //   3. When nothing is left on the old label, drop it from the environment.
 import { eq, sql } from 'drizzle-orm';
 import { db } from '@/db';
-import { googleAccounts, users } from '@/db/schema';
+import { googleAccounts } from '@/db/schema';
 import { resealSecret } from '@/lib/crypto';
 import { ACTIVE_KEY_ID } from '@/lib/keyring';
 
 export interface RotationStatus {
   activeKeyId: string;
-  /** Stored Google tokens still on a retired key. Cheap to finish; always finishes first. */
+  /** Stored Google tokens still on a retired key. */
   accountsOnOldKeys: number;
-  /** Members' own data keys still sealed under a retired key. */
-  userKeysOnOldKeys: number;
 }
 
 /**
  * Where the rotation has got to. Read by the admin Settings screen and by the rewrap job itself, which
- * uses these counts as its "am I done" test rather than tracking a cursor — the data is the progress
+ * uses this count as its "am I done" test rather than tracking a cursor — the data is the progress
  * marker, which is what makes the job safe to interrupt at any point.
  */
 export async function getRotationStatus(): Promise<RotationStatus> {
@@ -43,23 +39,15 @@ export async function getRotationStatus(): Promise<RotationStatus> {
     .from(googleAccounts)
     .where(sql`${googleAccounts.refreshTokenEncrypted} not like ${ACTIVE_KEY_ID + '.%'}`);
 
-  const [userKeyRow] = await db
-    .select({ count: sql<string>`count(*)` })
-    .from(users)
-    .where(sql`${users.dataKeySealed} not like ${ACTIVE_KEY_ID + '.%'}`);
-
   return {
     activeKeyId: ACTIVE_KEY_ID,
     accountsOnOldKeys: Number(tokenRow?.count ?? 0),
-    userKeysOnOldKeys: Number(userKeyRow?.count ?? 0),
   };
 }
 
 export interface RewrapReport {
   /** Google accounts whose tokens were moved onto the active key this pass. */
   tokensRewrapped: number;
-  /** Members whose own data key was moved onto the active key this pass. */
-  userKeysRewrapped: number;
 }
 
 /**
@@ -105,33 +93,8 @@ async function rewrapAccountTokens(): Promise<number> {
   return rewrapped;
 }
 
-/**
- * Re-seals members' own data keys under the active key — the same move as {@link rewrapAccountTokens},
- * for the other secret this layer protects (`users.data_key_sealed`, `src/services/userKeys.ts`). This
- * never touches file content: only the sealed key itself moves onto the new master key, so no chunk is
- * read, re-encrypted or re-uploaded.
- */
-async function rewrapUserKeys(): Promise<number> {
-  const rows = await db
-    .select({ id: users.id, dataKeySealed: users.dataKeySealed })
-    .from(users)
-    .where(sql`${users.dataKeySealed} not like ${ACTIVE_KEY_ID + '.%'}`);
-
-  let rewrapped = 0;
-  for (const row of rows) {
-    try {
-      await db.update(users).set({ dataKeySealed: resealSecret(row.dataKeySealed) }).where(eq(users.id, row.id));
-      rewrapped += 1;
-    } catch (err) {
-      console.warn('Could not re-seal one member’s stored data key:', err instanceof Error ? err.message : 'unknown error');
-    }
-  }
-  return rewrapped;
-}
-
 /** The `token-rewrap` housekeeping task's one pass — cheap enough to just do the whole thing every time. */
 export async function rewrapSecrets(): Promise<RewrapReport> {
   const tokensRewrapped = await rewrapAccountTokens();
-  const userKeysRewrapped = await rewrapUserKeys();
-  return { tokensRewrapped, userKeysRewrapped };
+  return { tokensRewrapped };
 }

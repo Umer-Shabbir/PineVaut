@@ -15,7 +15,6 @@ import { errorHandler } from '@/lib/errors';
 import { startJobRunner, stopJobRunner } from '@/jobs/queue';
 import { processChunkCleanup, processUpload } from '@/jobs/uploadProcessor';
 import { processAccountEvacuation } from '@/jobs/accountEvacuation';
-import { processMemberTreeRekey } from '@/jobs/memberTreeRekey';
 import { processNodeCopy } from '@/jobs/nodeCopy';
 import { processHousekeeping } from '@/jobs/housekeeping';
 import { processPoolRebalance } from '@/jobs/poolRebalance';
@@ -242,7 +241,6 @@ startJobRunner({
   onRestoreDrill: processRestoreDrill,
   onNodeCopy: processNodeCopy,
   onPoolRebalance: processPoolRebalance,
-  onMemberTreeRekey: processMemberTreeRekey,
 })
   .then(() => logger.info('PineVault job runner started'))
   .catch((err: unknown) => {

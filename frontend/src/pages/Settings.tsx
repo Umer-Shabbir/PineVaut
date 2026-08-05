@@ -509,19 +509,11 @@ function MaintenanceCard({
       {status.rotation.inProgress && (
         <div className="pv-settings__banner">
           <AttentionBanner tone="info">
-            Re-keying is in progress, moving stored credentials onto key <code>{status.rotation.activeKeyId}</code>:{' '}
-            {[
-              status.rotation.accountsOnOldKeys > 0
-                ? `${status.rotation.accountsOnOldKeys} Drive credential${status.rotation.accountsOnOldKeys === 1 ? '' : 's'}`
-                : null,
-              status.rotation.userKeysOnOldKeys > 0
-                ? `${status.rotation.userKeysOnOldKeys} member data key${status.rotation.userKeysOnOldKeys === 1 ? '' : 's'}`
-                : null,
-            ]
-              .filter(Boolean)
-              .join(' and ')}
-            . Nothing is unreadable while this runs — no file content is touched, only how these two secrets
-            are sealed. Keep the previous key in the server settings until it reaches zero.
+            Re-keying is in progress, moving {status.rotation.accountsOnOldKeys} stored Drive credential
+            {status.rotation.accountsOnOldKeys === 1 ? '' : 's'} onto key{' '}
+            <code>{status.rotation.activeKeyId}</code>. Nothing is unreadable while this runs — no file
+            content is touched, only how these credentials are sealed. Keep the previous key in the server
+            settings until it reaches zero.
           </AttentionBanner>
         </div>
       )}
@@ -579,19 +571,22 @@ function MaintenanceCard({
 }
 
 /**
- * The recovery file (ARCHITECTURE.md §6 "Backing up the other half of the key", §9 "Restoring from a
- * metadata backup").
+ * The recovery file (ARCHITECTURE.md §6 "Backing up the chunk map", §9 "Restoring from a metadata
+ * backup").
  *
- * This card exists because of the single most consequential sentence in the architecture: losing the
- * database loses every file *even with the master key safely backed up*, since each chunk's IV and salt live
- * in `chunks`. Until now the entire strategy for that was a line in the deployment notes telling a human to
- * back the database up. So the card states what is at stake in rows an admin recognises, and gives them the
- * file.
+ * This card exists because of a fact that is easy to miss: files are not encrypted, but a chunk on Drive
+ * is still an anonymous blob under an opaque file id — only this app's database says which blob belongs
+ * to which file, in which order, and what its checksum should be. Losing the database loses every file
+ * even though nothing was ever locked with a key. Until now the entire strategy for that was a line in
+ * the deployment notes telling a human to back the database up. So the card states what is at stake in
+ * rows an admin recognises, and gives them the file.
  *
- * The pool-copy line is deliberately worded as a trade rather than a feature. Keeping copies on the Drives
- * means the vault can be rebuilt from the Drives and the key alone — and it also means the key plus access
- * to one Drive is enough to read everything, which is not true when it is off. That is the household's
- * decision to make knowingly, so it says both halves.
+ * The recovery file itself is sealed under the master key (`src/lib/backupCrypto.ts`) so the backup isn't
+ * a bigger risk than the problem it solves — the pool-copy line below is worded as a trade rather than a
+ * feature for the same reason. Keeping copies on the Drives means the vault can be rebuilt from the
+ * Drives and the master key alone — and it also means the key plus access to one Drive is enough to read
+ * the backup, which is not true when it is off. That is the household's decision to make knowingly, so it
+ * says both halves.
  */
 function RecoveryCard({ status }: { status: MaintenanceStatus }) {
   const { backup } = status;
@@ -607,14 +602,14 @@ function RecoveryCard({ status }: { status: MaintenanceStatus }) {
       }
     >
       <p className="pv-settings__group-description">
-        Your files are encrypted on the pooled Drives, and the only record of how to read them back is this
-        app's database — {backup.chunks.toLocaleString()} pieces of {backup.nodes.toLocaleString()} files, in{' '}
-        {backup.copies.toLocaleString()} copies. Losing that database loses every file even if your master
-        key is safe. This is the file that prevents it.
+        A chunk on the pooled Drives is an anonymous piece of a file — the only record of which piece
+        belongs to which file, in which order, is this app's database — {backup.chunks.toLocaleString()}{' '}
+        pieces of {backup.nodes.toLocaleString()} files, in {backup.copies.toLocaleString()} copies.
+        Losing that database loses every file. This is the file that prevents it.
       </p>
       <p className="pv-settings__group-description">
         {backup.poolCopies > 0
-          ? `A copy is kept on each pooled Drive (${backup.poolCopies} at a time), so the vault can be rebuilt from the Drives and your master key alone. That also means your master key plus access to one Drive is enough to read everything — set "Backup copies kept in the pool" to zero below if you would rather it only ever existed where you put it.`
+          ? `A copy is kept on each pooled Drive (${backup.poolCopies} at a time), so the vault can be rebuilt from the Drives and your master key alone. That also means your master key plus access to one Drive is enough to read this backup — set "Backup copies kept in the pool" to zero below if you would rather it only ever existed where you put it.`
           : 'It is not kept anywhere but here. Download it and store it wherever you keep your master key — the same place, since either one alone is useless.'}
       </p>
       <div className="pv-settings__actions">

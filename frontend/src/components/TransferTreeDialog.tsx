@@ -17,14 +17,6 @@ interface TransferTreeDialogProps {
   serverError?: string | null;
   /** Set once it has happened, which turns this dialog into the report. Null while it is still a question. */
   report?: TreeTransfer | null;
-  /**
-   * Files still waiting on the background re-key, polled while it runs. `Infinity` means "just started,
-   * first read not back yet"; `0` means done; `null` means there is nothing to wait on (no job, or the
-   * report hasn't arrived yet) — in all three of the last cases the report below is shown instead.
-   */
-  rekeyRemaining?: number | null;
-  /** Set if the background re-key itself failed — shown instead of the progress bar, not instead of the report. */
-  rekeyError?: string | null;
   onConfirm: (toUserId: string) => void;
   onDone: () => void;
   onCancel: () => void;
@@ -56,8 +48,6 @@ export function TransferTreeDialog({
   submitting = false,
   serverError = null,
   report = null,
-  rekeyRemaining = null,
-  rekeyError = null,
   onConfirm,
   onDone,
   onCancel,
@@ -86,58 +76,6 @@ export function TransferTreeDialog({
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
     if (canConfirm) onConfirm(toUserId);
-  }
-
-  // ── Re-keying in progress ────────────────────────────────────────────────
-  //
-  // Shown between the question and the report, only when there's actually something to wait on: ownership
-  // already moved (the report exists), but the files' ciphertext hasn't caught up to their new owner's own
-  // key yet (Architecture.md §6 "Per-user data keys"). Skipped entirely for an empty transfer, and skipped
-  // once `rekeyRemaining` reaches 0 — at which point the report below renders as usual.
-  if (report && rekeyRemaining !== null && rekeyRemaining !== 0 && !rekeyError) {
-    return (
-      <Dialog open={open} onClose={() => {}} labelledBy="pv-transfer-title">
-        <h2 className="pv-dialog__title" id="pv-transfer-title">
-          Making {report.files === 1 ? 'this file' : 'these files'} readable for their new owner
-        </h2>
-        <div className="pv-dialog__body">
-          <p className="pv-transfer__summary">
-            {report.spaces} {report.spaces === 1 ? 'space' : 'spaces'} and {report.files}{' '}
-            {report.files === 1 ? 'file' : 'files'} now belong to their new owner, but each file still has to be
-            re-sealed with their own key before they can actually open it. This runs in the background and can
-            take a while for a large tree — you can leave this open or come back later; it keeps going either way.
-          </p>
-          <p className="pv-transfer__consequence">
-            {Number.isFinite(rekeyRemaining)
-              ? `${rekeyRemaining.toLocaleString()} ${rekeyRemaining === 1 ? 'file' : 'files'} left to re-seal…`
-              : 'Starting…'}
-          </p>
-        </div>
-      </Dialog>
-    );
-  }
-
-  if (report && rekeyError) {
-    return (
-      <Dialog open={open} onClose={onDone} labelledBy="pv-transfer-title">
-        <h2 className="pv-dialog__title" id="pv-transfer-title">
-          The transfer needs another look
-        </h2>
-        <div className="pv-dialog__body">
-          <FormBanner tone="danger">{rekeyError}</FormBanner>
-          <p className="pv-transfer__summary">
-            Ownership already moved — {report.files} {report.files === 1 ? 'file' : 'files'} belongs to their new
-            owner — but re-sealing them with the new owner's own key ran into a problem. It will keep retrying in
-            the background; check back from this page, or the Jobs list, once it has had a chance to.
-          </p>
-        </div>
-        <div className="pv-dialog__footer">
-          <Button type="button" size="sm" onClick={onDone}>
-            Done
-          </Button>
-        </div>
-      </Dialog>
-    );
   }
 
   // ── The report half ──────────────────────────────────────────────────────

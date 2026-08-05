@@ -41,18 +41,6 @@ export const QUEUE_NODE_COPY = 'node-copy';
  * all. It is started by an admin, on purpose, and re-queues itself until the pool is inside tolerance.
  */
 export const QUEUE_POOL_REBALANCE = 'pool-rebalance';
-/**
- * Re-keying a transferred member's tree onto its new owner's data key (DESIGN.md §4.12 "Handing over a
- * tree", `src/services/members.ts` `transferMemberTree`, `src/services/storage.ts` `rekeyMemberTree`).
- *
- * Its own queue rather than a variant of {@link QUEUE_NODE_COPY}: a copy re-encrypts freshly-read
- * plaintext into brand new chunk ids under one member's own key; this overwrites *existing* chunk ids
- * in place under a *different* key, and mixing the two shapes on one queue would make one processor
- * responsible for two different failure/retry stories. Started once by `transferMemberTree`, which has
- * already flipped `nodes.owner_user_id` and stamped every moved node's `pending_rekey_from_user_id` —
- * this queue's only job is to make the ciphertext catch up to what the database already says.
- */
-export const QUEUE_MEMBER_TREE_REKEY = 'member-tree-rekey';
 
 export interface UploadJobData {
   nodeId: string;
@@ -125,15 +113,6 @@ export interface RestoreDrillJobData {
   adminUserId: string;
 }
 
-export interface MemberTreeRekeyJobData {
-  /** The member the tree came from — whose data key every remaining chunk is still sealed under. */
-  fromUserId: string;
-  /** The member it was handed to — whose data key the job is re-sealing onto. */
-  toUserId: string;
-  /** The `jobs` row this reports into, so the admin's progress bar and the eventual report both read it. */
-  jobId: string;
-}
-
 /**
  * Queued in this order on every ping, cheapest and most local first.
  *
@@ -144,10 +123,8 @@ export interface MemberTreeRekeyJobData {
  *
  * `token-rewrap` re-seals pooled Drives' stored OAuth tokens onto the current master key — cheap (a few
  * short strings, no Drive traffic) and a no-op the moment nothing is left on a retired key, which is the
- * common case (`src/services/keyRotation.ts`). File-chunk keys do not rotate at all (decided with the
- * user, 2026-08-01): each member's own data key is generated once at signup and used for the rest of
- * their time in the household (`src/lib/chunkCrypto.ts`, `src/services/userKeys.ts`), so there is no
- * chunk-side rewrap task any more.
+ * common case (`src/services/keyRotation.ts`). File content is not encrypted (decided with the user,
+ * 2026-08-05; see `src/lib/chunking.ts`), so there is no chunk-side rewrap task at all.
  *
  * `metadata-backup` sits in the middle by the same measure: it is one read of the metadata tables and,
  * only if the admin has opted into pool copies, one small upload per Drive. It is deliberately ahead of
@@ -188,7 +165,6 @@ export async function startJobRunner(handlers: {
   onRestoreDrill: (data: RestoreDrillJobData) => Promise<void>;
   onNodeCopy: (data: NodeCopyJobData) => Promise<void>;
   onPoolRebalance: (data: PoolRebalanceJobData) => Promise<void>;
-  onMemberTreeRekey: (data: MemberTreeRekeyJobData) => Promise<void>;
 }): Promise<void> {
   if (boss) return;
 
@@ -212,7 +188,6 @@ export async function startJobRunner(handlers: {
   await instance.createQueue(QUEUE_RESTORE_DRILL);
   await instance.createQueue(QUEUE_NODE_COPY);
   await instance.createQueue(QUEUE_POOL_REBALANCE);
-  await instance.createQueue(QUEUE_MEMBER_TREE_REKEY);
 
   // Up to 3 uploads at once rather than 1. This process also serves HTTP on a 512 MB free tier, and
   // an upload job holds one chunk's plaintext plus its ciphertext in memory at a time
@@ -269,17 +244,6 @@ export async function startJobRunner(handlers: {
     { batchSize: 1, pollingIntervalSeconds: 5 },
     async (jobs) => {
       for (const job of jobs) await handlers.onPoolRebalance(job.data);
-    },
-  );
-
-  // Same one-at-a-time, slow-poll reasoning as the evacuation and the rebalance: each pass holds one
-  // chunk's plaintext and its two ciphertexts (old key, new key) in memory while it re-seals it, and it
-  // re-queues itself until every node from the transfer is done (src/jobs/memberTreeRekey.ts).
-  await instance.work<MemberTreeRekeyJobData>(
-    QUEUE_MEMBER_TREE_REKEY,
-    { batchSize: 1, pollingIntervalSeconds: 5 },
-    async (jobs) => {
-      for (const job of jobs) await handlers.onMemberTreeRekey(job.data);
     },
   );
 

@@ -195,22 +195,6 @@ export const users = pgTable('users', {
    * it distinct from `quota_bytes` rather than a second, quieter version of it.
    */
   softQuotaBytes: bigint('soft_quota_bytes', { mode: 'number' }),
-  /**
-   * **This member's own file-encryption key, sealed under the master key** (ARCHITECTURE.md §6 "Per-user
-   * data keys"). Generated once at signup (`src/auth/index.ts` `databaseHooks.user.create.after`) and never
-   * regenerated: every chunk this member's files are ever split into derives its key from this one via
-   * HKDF (`src/lib/chunkCrypto.ts`), so losing it makes their whole tree undecryptable, permanently — the
-   * same trade `MASTER_ENCRYPTION_KEY` itself makes, scoped to one person instead of the household.
-   *
-   * Sealed with `sealSecret` (`src/lib/crypto.ts`), the same primitive that protects a pooled Drive's OAuth
-   * tokens, rather than stored in the clear: a raw database leak alone must not be a leak of file contents
-   * too. The server still unseals it on every upload and download with no user secret involved — it is
-   * software-managed key separation, not access control — but it means one member's key and one member's
-   * ciphertext are not sitting in the same row in the same form, and removing a member for good
-   * (`src/services/members.ts`) can destroy this column without a special case for "and also forget how to
-   * decrypt them," which was already true of every other secret in this table.
-   */
-  dataKeySealed: text('data_key_sealed').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -420,27 +404,6 @@ export const nodes = pgTable(
      * without a second column, which is the order somebody who stars things actually wants.
      */
     starredAt: timestamp('starred_at', { withTimezone: true }),
-    /**
-     * **This node's chunks are still sealed under a previous owner's data key** (migration `0014`,
-     * ARCHITECTURE.md §6 "Per-user data keys", `src/services/members.ts` `transferMemberTree`).
-     *
-     * `transferMemberTree` flips `owner_user_id` to the recipient immediately — the roster and the
-     * quota have to agree with reality the moment the admin is told the transfer happened — but the
-     * bytes on Drive cannot follow instantly: each chunk is a full download, decrypt, re-encrypt and
-     * re-upload per copy, which is queue work (golden rule §2 #7), not something an HTTP handler does
-     * inline. Until the queued `member-tree-rekey` job (`src/jobs/memberTreeRekey.ts`) reaches a node,
-     * its chunks are still sealed with **this column's** key, not the new owner's — the recipient's own
-     * `openChunk` calls would fail the GCM tag otherwise, which is the exact bug this column exists to
-     * prevent from shipping unnoticed.
-     *
-     * Cleared to `null` the moment a node's chunks are confirmed re-keyed, and that clearing **is** the
-     * job's resume cursor: there is no separate progress table, the same way `chunks.verified_at` is its
-     * own cursor for the integrity scan. `SET NULL` on the referenced user's removal rather than
-     * `CASCADE`: the *file* survives its old owner leaving (it now belongs to whoever it was
-     * transferred to) even if the job somehow never got to it, though in practice the transfer and the
-     * rekey are expected to both finish long before a removal follows.
-     */
-    pendingRekeyFromUserId: text('pending_rekey_from_user_id').references(() => users.id, { onDelete: 'set null' }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -456,20 +419,14 @@ export const nodes = pgTable(
     // The Starred lens. Partial rather than plain: almost nothing is starred, so indexing the nulls
     // would be indexing the entire tree to find a handful of rows.
     index('nodes_starred_idx').on(t.ownerUserId, t.starredAt).where(sql`${t.starredAt} is not null`),
-    // The re-key job's own cursor — "nodes still on a previous owner's key", partial because almost every
-    // node has this null (no transfer in progress), same reasoning as the Starred index above.
-    index('nodes_pending_rekey_idx').on(t.pendingRekeyFromUserId).where(sql`${t.pendingRekeyFromUserId} is not null`),
   ],
 );
 
-// File content split into fixed-size, individually encrypted chunks (ARCHITECTURE.md §4, §6).
-// Written by the upload job (src/jobs/uploadProcessor.ts).
-//   `size_bytes` is the *plaintext* length of the chunk, so summing them gives the file size.
-//   `nonce`      is the base64 AES-256-GCM IV; the key is never stored, it is re-derived per request
-//                from the owning member's own key and this row's id (src/lib/chunkCrypto.ts,
-//                `users.data_key_sealed`, AGENTS.md §2 #6).
-//   `checksum`   is the SHA-256 of the plaintext chunk, hex — an integrity check independent of
-//                GCM's own auth tag, which travels with the ciphertext on Drive.
+// File content split into fixed-size chunks, stored on Drive exactly as received (ARCHITECTURE.md §4,
+// §6 — file content is not encrypted). Written by the upload job (src/jobs/uploadProcessor.ts).
+//   `size_bytes` is the length of the chunk, so summing them gives the file size.
+//   `checksum`   is the SHA-256 of the chunk's bytes, hex — an integrity check proving a copy read back
+//                off Drive is still what was written (`src/lib/chunking.ts` `verifyChunkChecksum`).
 export const chunks = pgTable(
   'chunks',
   {
@@ -479,7 +436,6 @@ export const chunks = pgTable(
       .references(() => nodes.id, { onDelete: 'cascade' }),
     index: integer('index').notNull(),
     sizeBytes: bigint('size_bytes', { mode: 'number' }).notNull(),
-    nonce: text('nonce').notNull(),
     checksum: text('checksum').notNull(),
     /**
      * **When this chunk's bytes were last read back and proved intact** (migration `0007`,
@@ -487,11 +443,10 @@ export const chunks = pgTable(
      *
      * The presence half of the integrity scan only asks Google whether a file *exists*, and uses
      * `chunk_locations.created_at` as its rotation cursor. Existence is not integrity: a copy can be
-     * present and unreadable — a truncated upload, a byte flipped in transit, or a row whose nonce no
-     * longer matches its blob — and every figure in the product would still report that file as healthy,
-     * because nothing had ever decrypted it.
+     * present and unreadable — a truncated upload, or a byte flipped in transit — and every figure in
+     * the product would still report that file as healthy, because nothing had ever read it back.
      *
-     * So a small sample per pass is downloaded, decrypted and checked against `checksum`. This column
+     * So a small sample per pass is downloaded and checked against `checksum`. This column
      * is that sample's cursor: nulls first (never verified), then oldest first, so a pool works through
      * itself without a cursor table. Nullable with no default — every chunk stored before this existed
      * reads as "never deep-verified", which is exactly true.

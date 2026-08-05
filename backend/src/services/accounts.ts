@@ -7,7 +7,6 @@
 import { and, desc, eq, isNotNull, ne, sql } from 'drizzle-orm';
 import { db } from '@/db';
 import { chunkLocations, chunks, googleAccounts, nodes, user, users } from '@/db/schema';
-import { CHUNK_OVERHEAD_BYTES } from '@/lib/chunkCrypto';
 import { BadRequestError, ConflictError, NotFoundError } from '@/lib/errors';
 import { QUEUE_ACCOUNT_EVACUATION, QUEUE_POOL_REBALANCE, enqueue } from '@/jobs/queue';
 import { revokeAccountGrant } from '@/services/accountLinks';
@@ -48,12 +47,12 @@ const accountColumns = {
     join ${chunks} on ${chunks.id} = ${chunkLocations.chunkId}
     where ${chunkLocations.googleAccountId} = ${googleAccounts.id}
   ), 0)`,
-  // What PineVault itself keeps here, in ciphertext bytes — the figure that has to be rebuilt
-  // elsewhere before this Drive can leave. Deliberately not `used_bytes`: that column starts from
-  // Drive's own `about.get` at link time (ARCHITECTURE.md §4) and so counts the owner's personal
-  // files, which no removal ever has to rebuild.
+  // What PineVault itself keeps here — the figure that has to be rebuilt elsewhere before this Drive
+  // can leave. Deliberately not `used_bytes`: that column starts from Drive's own `about.get` at link
+  // time (ARCHITECTURE.md §4) and so counts the owner's personal files, which no removal ever has to
+  // rebuild.
   storedBytes: sql<string>`coalesce((
-    select sum(${chunks.sizeBytes}) + count(*) * ${CHUNK_OVERHEAD_BYTES} from ${chunkLocations}
+    select sum(${chunks.sizeBytes}) from ${chunkLocations}
     join ${chunks} on ${chunks.id} = ${chunkLocations.chunkId}
     where ${chunkLocations.googleAccountId} = ${googleAccounts.id}
   ), 0)`,

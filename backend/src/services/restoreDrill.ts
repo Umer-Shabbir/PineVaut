@@ -10,22 +10,21 @@
 // fails at the first one that does not hold:
 //
 //   1. the pool has enough active Drives to satisfy the replica count at all
-//   2. a small file of the drill's own making is chunked, encrypted (under the admin's own data key,
-//      ARCHITECTURE.md §6 "Per-user data keys") and placed
+//   2. a small file of the drill's own making is chunked and placed
 //   3. its copies really are on that many *different* Drives
 //   4. one copy is **destroyed at Google for real** — not simulated, because §9's own note is that
 //      deleting only the row proves nothing
 //   5. Google confirms that copy is gone (the presence check the integrity scan relies on)
 //   6. the rebuild restores it, onto a Drive that did not have it, as a *new* Drive file
-//   7. the file reassembles and decrypts to the exact bytes it started as
+//   7. the file reassembles to the exact bytes it started as
 //   8. deleting it removes every copy, confirmed by asking Google about each one
 //
 // **What it deliberately does not do.** It does not touch anybody's real file: the subject is generated
 // here, 64 KiB of randomness, in the requesting admin's own space, and it is purged at the end whatever
 // happened. It does not go through the tus endpoint or the HTTP download route — those need a browser and
 // a session; it uses the same services underneath them (`placeChunk`, `commitChunks`, `getChunkMap`,
-// `fetchChunkBlob`, `openChunk`), and step 7 is the same integrity proof a real download performs, which is
-// why a successful download *is* the verification (§9).
+// `fetchChunkBlob`, `verifyChunkChecksum`), and step 7 is the same integrity proof a real download
+// performs, which is why a successful download *is* the verification (§9).
 //
 // It runs on the queue, because it spends real Google traffic (golden rule §2 #7), and it records itself in
 // `maintenance_runs` under the task name `restore-drill` so the outcome outlives the request that started
@@ -35,12 +34,11 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { and, desc, eq, isNull } from 'drizzle-orm';
 import { db } from '@/db';
 import { chunkLocations, maintenanceRuns, nodes } from '@/db/schema';
-import { openChunk, sealChunk } from '@/lib/chunkCrypto';
+import { checksumOf, verifyChunkChecksum } from '@/lib/chunking';
 import { ConflictError } from '@/lib/errors';
 import { RESTORE_DRILL_TASK } from '@/services/maintenance';
 import { ensureStarterSpace } from '@/services/spaces';
 import * as storage from '@/services/storage';
-import { dataKeyFor } from '@/services/userKeys';
 
 /**
  * 64 KiB — the same size the 2026-07-27 restore test used, and deliberately smaller than one chunk so the
@@ -87,9 +85,8 @@ export async function runRestoreDrill(adminUserId: string): Promise<DrillOutcome
 
     // ── 2. Store a file of our own making ──
     const space = await ensureStarterSpace(adminUserId);
-    const userKey = await dataKeyFor(adminUserId);
     const chunkId = randomUUID();
-    const sealed = sealChunk(userKey, chunkId, plaintext);
+    const checksum = checksumOf(plaintext);
 
     const [node] = await db
       .insert(nodes)
@@ -107,19 +104,18 @@ export async function runRestoreDrill(adminUserId: string): Promise<DrillOutcome
       .returning();
     nodeId = node.id;
 
-    const placements = await storage.placeChunk(chunkId, sealed.blob);
+    const placements = await storage.placeChunk(chunkId, plaintext);
     await storage.commitChunks(node.id, [
       {
         id: chunkId,
         index: 0,
-        sizeBytes: sealed.sizeBytes,
-        nonce: sealed.nonce,
-        checksum: sealed.checksum,
+        sizeBytes: plaintext.length,
+        checksum,
         placements,
-        storedBytes: sealed.blob.length,
+        storedBytes: plaintext.length,
       },
     ]);
-    record('Stored a test file', true, `${DRILL_BYTES / 1024} KiB, sealed with this admin's own data key.`);
+    record('Stored a test file', true, `${DRILL_BYTES / 1024} KiB written to the pool.`);
 
     // ── 3. On that many *different* Drives ──
     const drives = new Set(placements.map((p) => p.googleAccountId));
@@ -130,7 +126,7 @@ export async function runRestoreDrill(adminUserId: string): Promise<DrillOutcome
     // ── 4. Destroy one copy for real ──
     const [victim] = placements;
     await storage.releaseStoredLocations([
-      { ...victim, sizeBytes: sealed.blob.length },
+      { ...victim, sizeBytes: plaintext.length },
     ]);
     record('Destroyed one copy', true, 'One Drive file deleted at Google, its row left in place.');
 
@@ -181,9 +177,10 @@ export async function runRestoreDrill(adminUserId: string): Promise<DrillOutcome
     let restored: Buffer;
     try {
       const blob = await storage.fetchChunkBlob(chunk.locations);
-      restored = openChunk(userKey, chunk.id, blob, chunk.nonce, chunk.checksum);
+      verifyChunkChecksum(blob, chunk.checksum);
+      restored = blob;
     } catch {
-      record('Read back and verified', false, 'The stored copy could not be decrypted or failed its check.');
+      record('Read back and verified', false, 'The stored copy could not be read back or failed its check.');
       return finish(steps, 'The file could not be read back from the pool.');
     }
 

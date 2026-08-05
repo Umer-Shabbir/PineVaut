@@ -296,24 +296,21 @@ async function runMetadataBackupTask(): Promise<TaskResult> {
 }
 
 /**
- * Re-seals pooled Drives' stored tokens and members' own data keys onto the current master key, if a
- * master-key rotation is in progress. A no-op the moment nothing is left on a retired key, which is the
- * common case and stays cheap: one indexed count per secret type, no Drive traffic and nothing decrypted
- * or re-uploaded. File content itself never appears here — chunk keys do not rotate (decided with the
- * user, 2026-08-01; see `src/services/keyRotation.ts`, `src/services/userKeys.ts`).
+ * Re-seals pooled Drives' stored tokens onto the current master key, if a master-key rotation is in
+ * progress. A no-op the moment nothing is left on a retired key, which is the common case and stays
+ * cheap: one indexed count, no Drive traffic. File content itself never appears here — it is not
+ * encrypted at all (decided with the user, 2026-08-05; see `src/lib/chunking.ts`).
  */
 async function runTokenRewrap(): Promise<TaskResult> {
   const status = await getRotationStatus();
-  if (status.accountsOnOldKeys === 0 && status.userKeysOnOldKeys === 0) {
+  if (status.accountsOnOldKeys === 0) {
     return { outcome: 'ok', summary: 'Everything is sealed with the current key.' };
   }
 
   const report = await rewrapSecrets();
   return {
     outcome: 'ok',
-    summary:
-      `Re-keyed ${plural(report.tokensRewrapped, 'Drive’s credentials')} and ` +
-      `${plural(report.userKeysRewrapped, 'member’s data key')}.`,
+    summary: `Re-keyed ${plural(report.tokensRewrapped, 'Drive’s credentials')}.`,
   };
 }
 

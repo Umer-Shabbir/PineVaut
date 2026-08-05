@@ -22,7 +22,6 @@ import * as nodesService from '@/services/nodes';
 import { invalidateSettingsCache, updateSettings, resetSetting } from '@/services/settings';
 import { ensureStarterSpace } from '@/services/spaces';
 import { failUpload, reserveUpload, sweepAbandonedUploads } from '@/services/upload';
-import { generateSealedDataKey } from '@/services/userKeys';
 
 const ownerId = `test-${randomUUID()}`;
 const strangerId = `test-${randomUUID()}`;
@@ -38,7 +37,7 @@ async function createTestUser(id: string, quotaBytes = 1_000_000): Promise<strin
     email: `${id}@pinevault.test`,
     emailVerified: false,
   });
-  await db.insert(users).values({ id, role: 'member', quotaBytes, dataKeySealed: generateSealedDataKey() });
+  await db.insert(users).values({ id, role: 'member', quotaBytes });
   return (await ensureStarterSpace(id)).id;
 }
 
@@ -161,7 +160,7 @@ describe('replace — the previous file becomes a version', () => {
       email: `${tightId}@pinevault.test`,
       emailVerified: false,
     });
-    await db.insert(users).values({ id: tightId, role: 'member', quotaBytes: 1000, dataKeySealed: generateSealedDataKey() });
+    await db.insert(users).values({ id: tightId, role: 'member', quotaBytes: 1000 });
     const tightSpace = (await ensureStarterSpace(tightId)).id;
 
     const { node: original } = await reserveUpload(tightId, tightSpace, null, 'big.bin', 900, undefined);

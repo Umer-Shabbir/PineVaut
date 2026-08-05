@@ -1,9 +1,10 @@
 // The job runner's upload processor — ARCHITECTURE.md §3 "Write" steps 4-5, the work golden rule
 // §2 #7 keeps out of HTTP handlers:
 //
-//   chunk → encrypt → choose target accounts → write copies → record the map → mark the node ready
+//   chunk → choose target accounts → write copies → record the map → mark the node ready
 //
-// Everything it needs is already someone else's job: src/lib/chunkCrypto.ts owns the crypto,
+// Files are written to the pooled Drives exactly as received — no per-chunk encryption (decided with
+// the user, 2026-08-05; see src/lib/chunking.ts). Everything else here is already someone else's job:
 // src/services/storage.ts owns allocation and the pool's books, src/services/upload.ts owns the
 // node/job bookkeeping. This file is the sequence, plus what to undo when a step fails.
 import { randomUUID } from 'node:crypto';
@@ -12,20 +13,18 @@ import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { db } from '@/db';
 import { nodes } from '@/db/schema';
-import { sealChunk } from '@/lib/chunkCrypto';
+import { checksumOf } from '@/lib/chunking';
 import { AppError } from '@/lib/errors';
 import { uploadStore, uploadStoreDirectory } from '@/lib/uploadStore';
 import type { ChunkCleanupJobData, UploadJobData } from '@/jobs/queue';
 import { getSetting } from '@/services/settings';
 import * as storage from '@/services/storage';
 import * as uploadService from '@/services/upload';
-import { dataKeyFor } from '@/services/userKeys';
 
 /**
- * A chunk id is minted here rather than by the database because it is an *input* to the encryption
- * — src/lib/chunkCrypto.ts derives that chunk's key from it. Knowing it up front is what lets the
- * bytes be sealed and shipped before any row is written, so a job that dies halfway leaves no chunk
- * map claiming copies that were never made.
+ * A chunk id is minted here rather than by the database so it exists before a single byte is written to
+ * Drive — the bytes can be shipped and the map built up in memory before any row is written, so a job
+ * that dies halfway leaves no chunk map claiming copies that were never made.
  */
 function newChunkId(): string {
   return randomUUID();
@@ -73,7 +72,6 @@ export async function processUpload(data: UploadJobData): Promise<void> {
     // Read once per job rather than per chunk: a file has to be split at one consistent size, and an
     // admin saving the setting mid-upload must not produce a file whose chunks disagree.
     const chunkSize = await getSetting('chunkSizeBytes');
-    const userKey = await dataKeyFor(node.ownerUserId);
 
     const chunkCount = Math.max(Math.ceil(totalBytes / chunkSize), 1);
     const stored: storage.StoredChunk[] = [];
@@ -84,18 +82,17 @@ export async function processUpload(data: UploadJobData): Promise<void> {
       const plaintext = buffer.subarray(0, bytesRead);
 
       const chunkId = newChunkId();
-      const sealed = sealChunk(userKey, chunkId, plaintext);
-      const placements = await storage.placeChunk(chunkId, sealed.blob);
+      const checksum = checksumOf(plaintext);
+      const placements = await storage.placeChunk(chunkId, plaintext);
       placed.push(...placements);
 
       stored.push({
         id: chunkId,
         index,
-        sizeBytes: sealed.sizeBytes,
-        nonce: sealed.nonce,
-        checksum: sealed.checksum,
+        sizeBytes: plaintext.length,
+        checksum,
         placements,
-        storedBytes: sealed.blob.length,
+        storedBytes: plaintext.length,
       });
 
       // Whole percent per chunk — the tray's "working" phase is deliberately coarse (Screens.md

@@ -6,7 +6,6 @@ import type {
   MemberInvite,
   MemberLimits,
   TreeTransfer,
-  TreeTransferRekeyProgress,
 } from '@/types/members';
 import type { UserRole } from '@/types/session';
 
@@ -96,23 +95,6 @@ export function setMemberLimits(id: string, limits: MemberLimits): Promise<Membe
  */
 export function transferMemberTree(id: string, toUserId: string): Promise<TreeTransfer> {
   return api.post<{ transfer: TreeTransfer }>(`/members/${id}/transfer`, { toUserId }).then((res) => res.transfer);
-}
-
-/**
- * Polls the background re-key a transfer started (`transfer.rekeyJobId`). The dialog calls this on an
- * interval until `status` is `completed` or `failed` — the ownership move already happened synchronously,
- * this is only tracking whether the ciphertext has caught up (Architecture.md §6 "Per-user data keys").
- */
-export function getTransferRekeyProgress(
-  fromUserId: string,
-  jobId: string,
-  toUserId: string,
-): Promise<TreeTransferRekeyProgress> {
-  return api
-    .get<{ progress: TreeTransferRekeyProgress }>(
-      `/members/${fromUserId}/transfer-status?jobId=${encodeURIComponent(jobId)}&toUserId=${encodeURIComponent(toUserId)}`,
-    )
-    .then((res) => res.progress);
 }
 
 export function removeMember(id: string): Promise<void> {

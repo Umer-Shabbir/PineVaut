@@ -3,24 +3,23 @@
 // One file per job. It is the download path and the upload path bolted together, and deliberately made
 // out of the same primitives rather than new ones:
 //
-//   fetchChunkBlob → openChunk → sealChunk (new chunk id) → placeChunk → commitChunks
+//   fetchChunkBlob → verify → placeChunk (new chunk id) → commitChunks
 //
 // Every step is the function the corresponding real operation uses, so a copy proves exactly what a
-// download and an upload prove: `openChunk` refuses bytes it cannot verify (GCM tag plus the plaintext
-// checksum, ARCHITECTURE.md §6), and `placeChunk` refuses to write fewer than `replicaCount` copies. A
+// download and an upload prove: {@link verifyChunkChecksum} refuses bytes that don't match the row's
+// SHA-256 (ARCHITECTURE.md §6), and `placeChunk` refuses to write fewer than `replicaCount` copies. A
 // copy of a damaged file therefore fails rather than producing a second damaged file.
 //
 // **Why the bytes have to move at all** is the decision recorded on `src/services/nodeCopy.ts`: a
-// `chunks` row belongs to one node and its key is derived from its own id, so the copy needs its own
-// chunk ids, which means its own ciphertext.
+// `chunks` row belongs to exactly one node, so the copy needs its own chunk ids and its own Drive
+// objects — there is no refcounting that would let two nodes share one blob.
 import { randomUUID } from 'node:crypto';
-import { openChunk, sealChunk } from '@/lib/chunkCrypto';
+import { verifyChunkChecksum } from '@/lib/chunking';
 import { AppError } from '@/lib/errors';
 import type { NodeCopyJobData } from '@/jobs/queue';
 import { loadCopySource } from '@/services/nodeCopy';
 import * as storage from '@/services/storage';
 import * as uploadService from '@/services/upload';
-import { dataKeyFor } from '@/services/userKeys';
 
 export async function processNodeCopy(data: NodeCopyJobData): Promise<void> {
   const { sourceNodeId, targetNodeId, jobId, ownerUserId } = data;
@@ -44,33 +43,26 @@ export async function processNodeCopy(data: NodeCopyJobData): Promise<void> {
     await uploadService.markUploadActive(jobId, 0);
     const stored: storage.StoredChunk[] = [];
 
-    // A copy never changes hands (the destination is always the same member's own tree), so the
-    // source's and the target's owner are the same person and one unsealed key opens and reseals
-    // every chunk below.
-    const userKey = await dataKeyFor(ownerUserId);
-
     for (const [position, chunk] of chunkMap.entries()) {
       const blob = await storage.fetchChunkBlob(chunk.locations);
-      const plaintext = openChunk(userKey, chunk.id, blob, chunk.nonce, chunk.checksum);
+      verifyChunkChecksum(blob, chunk.checksum);
 
-      // A fresh id, because it is the salt the new copy's key is derived from — reusing the source's
-      // would give the two files one key, which is the property §6 spends its whole design avoiding.
+      // A fresh id: a `chunks` row belongs to exactly one node (ARCHITECTURE.md §4), so the copy needs
+      // its own row and its own Drive objects even though the bytes are identical.
       const chunkId = randomUUID();
-      const sealed = sealChunk(userKey, chunkId, plaintext);
-      const placements = await storage.placeChunk(chunkId, sealed.blob);
+      const placements = await storage.placeChunk(chunkId, blob);
       placed.push(...placements);
 
       stored.push({
         id: chunkId,
         // The source's own boundaries are kept rather than re-splitting at the current `chunkSizeBytes`:
-        // the plaintext arrives one source chunk at a time, so re-chunking would mean holding more than
-        // one in memory on a 512 MB instance (ARCHITECTURE.md §9) to save nothing.
+        // the bytes arrive one source chunk at a time, so re-chunking would mean holding more than one
+        // in memory on a 512 MB instance (ARCHITECTURE.md §9) to save nothing.
         index: chunk.index,
-        sizeBytes: sealed.sizeBytes,
-        nonce: sealed.nonce,
-        checksum: sealed.checksum,
+        sizeBytes: blob.length,
+        checksum: chunk.checksum,
         placements,
-        storedBytes: sealed.blob.length,
+        storedBytes: blob.length,
       });
 
       await uploadService.markUploadProgress(jobId, Math.round(((position + 1) / chunkMap.length) * 100));

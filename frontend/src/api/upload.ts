@@ -3,8 +3,8 @@
 // Screens.md Screen 6 asks for two visibly different phases, and this is where the first one comes
 // from: `onProgress` drives the real percentage while bytes move, and `onAccepted` fires the moment
 // the server takes over — after which the tray switches to the indeterminate "working" state and
-// follows the job instead (the server is chunking, encrypting and replicating, with no bytes in
-// flight and no meaningful percentage).
+// follows the job instead (the server is chunking and replicating, with no bytes in flight and no
+// meaningful percentage).
 import * as tus from 'tus-js-client';
 import { API_BASE_URL } from '@/api/client';
 

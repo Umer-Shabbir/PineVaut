@@ -1,8 +1,9 @@
-// Sealing for the metadata backup (ARCHITECTURE.md §6 "Backing up the other half of the key", §9
-// "Restoring from a metadata backup"). Distinct from the other two sealing layers and deliberately so:
+// Sealing for the metadata backup (ARCHITECTURE.md §6 "Backing up the chunk map", §9 "Restoring from a
+// metadata backup"). File content itself is not encrypted at all (decided with the user, 2026-08-05; see
+// `src/lib/chunking.ts`) — what this envelope protects is the *index*: without it, a chunk on Drive is an
+// anonymous blob with nothing saying which file it belongs to, where in the sequence, or what its
+// checksum should be. Distinct from the other sealing layer and deliberately so:
 //
-//   - src/lib/chunkCrypto.ts seals file content. The IV lives in `chunks.nonce`, **not** in the blob, so
-//     a blob on Drive is useless without the database row.
 //   - src/lib/crypto.ts seals short secrets that stay in the database (the Google tokens).
 //   - this seals one file whose entire purpose is to survive the database being gone.
 //
@@ -10,14 +11,11 @@
 // carries its own IV. It has to: the thing it protects is the recovery file for the database, so an IV
 // stored in the database would make the backup unopenable in exactly the situation it exists for.
 //
-// That is *not* the shortcut ARCHITECTURE.md §6 refuses. The refused shortcut is putting each chunk's IV
-// in its blob on Drive, which would give up the property that a leaked Drive token, or Google itself, is
-// a non-event — for every file, permanently, for a convenience. Here the trade is narrow, explicit and
-// the admin's to make: nothing is written into the pool unless `settings.metadataBackupCopies` is set
-// above zero (default zero), and the file is otherwise only ever handed to a signed-in admin over HTTPS.
-// A dump that never reaches the pool changes no threat model at all; one that does makes "master key
-// plus access to a pooled Drive" sufficient to reconstruct the vault, which is why that is a setting and
-// not a default (decided with the user, 2026-07-28).
+// The trade is narrow, explicit and the admin's to make: nothing is written into the pool unless
+// `settings.metadataBackupCopies` is set above zero (default zero), and the file is otherwise only ever
+// handed to a signed-in admin over HTTPS. A dump that never reaches the pool changes no threat model at
+// all; one that does makes "master key plus access to a pooled Drive" sufficient to read the dump, which
+// is why that is a setting and not a default (decided with the user, 2026-07-28).
 //
 // What is unchanged either way: the key comes from the environment keyring, never from a column beside
 // the ciphertext (AGENTS.md §2 #6), and the primitives are stock Node — AES-256-GCM and HKDF-SHA256,
@@ -30,7 +28,7 @@ const ALGORITHM = 'aes-256-gcm';
 const IV_BYTES = 12; // 96-bit nonce — the size GCM is specified for.
 const TAG_BYTES = 16;
 
-/** Its own HKDF label, so a backup key is never the same bytes as a chunk key or a token key. */
+/** Its own HKDF label, so a backup key is never the same bytes as a token key. */
 const HKDF_INFO = 'pinevault:metadata-backup:v1';
 const HKDF_SALT = Buffer.from('pinevault:metadata-backup', 'utf8');
 

@@ -1,9 +1,9 @@
 // GET /api/download/* — authorized streaming reads (ARCHITECTURE.md §3 "Read", §8).
 //
-// §3 step 4 puts this on the API rather than the queue ("the API ... fetches the encrypted chunks,
-// decrypts, reassembles, and streams plaintext back"), which is also the only shape that works: a
-// background job has no HTTP response to stream into. Chunks are pulled and decrypted one at a time
-// so a large file never has to fit in memory at once.
+// §3 step 4 puts this on the API rather than the queue ("the API ... fetches the chunks, reassembles,
+// and streams them back"), which is also the only shape that works: a background job has no HTTP
+// response to stream into. Chunks are pulled one at a time so a large file never has to fit in memory
+// at once.
 //
 // Three routes, one streaming primitive:
 //
@@ -19,13 +19,12 @@ import { Router } from 'express';
 import type { Response } from 'express';
 import { z } from 'zod';
 import { requireSession } from '@/auth/middleware';
-import { openChunk } from '@/lib/chunkCrypto';
+import { verifyChunkChecksum } from '@/lib/chunking';
 import { ConflictError, NotFoundError } from '@/lib/errors';
 import { ZipWriter } from '@/lib/zipStream';
 import { getOwnedFileForRead, getOwnedNode, listChildren } from '@/services/nodes';
 import { getSetting } from '@/services/settings';
 import { fetchChunkBlob, getChunkMap } from '@/services/storage';
-import { dataKeyFor } from '@/services/userKeys';
 import type { NodeRow } from '@/services/nodes';
 
 export const downloadRouter = Router();
@@ -84,23 +83,17 @@ function assertReadable(node: NodeRow): void {
 }
 
 /**
- * Yields one file's plaintext, chunk by chunk, verifying each as it goes.
+ * Yields one file's bytes, chunk by chunk, verifying each as it goes.
  *
  * The shared primitive behind all three routes — and the reason a zip of a damaged folder fails rather
- * than containing a damaged file: `openChunk` throws on a blob it cannot prove against the row's GCM tag
- * and SHA-256 (ARCHITECTURE.md §6), and nothing here catches it.
- *
- * `userKey` is the file owner's own data key, unsealed once by the caller — never the reader's. A folder
- * download can contain only one member's files (every node is authorized against one owner), so it is
- * unsealed once per request rather than once per chunk.
+ * than containing a damaged file: {@link verifyChunkChecksum} throws on a blob that doesn't match the
+ * row's SHA-256 (ARCHITECTURE.md §6), and nothing here catches it.
  */
-async function* streamPlaintext(
-  userKey: Buffer,
-  chunkMap: Awaited<ReturnType<typeof getChunkMap>>,
-): AsyncGenerator<Buffer> {
+async function* streamBytes(chunkMap: Awaited<ReturnType<typeof getChunkMap>>): AsyncGenerator<Buffer> {
   for (const chunk of chunkMap) {
     const blob = await fetchChunkBlob(chunk.locations);
-    yield openChunk(userKey, chunk.id, blob, chunk.nonce, chunk.checksum);
+    verifyChunkChecksum(blob, chunk.checksum);
+    yield blob;
   }
 }
 
@@ -108,10 +101,10 @@ async function* streamPlaintext(
  * The same thing for a caller that doesn't want to hold the map — the zip, which asks for one file's
  * bytes at a time and must not read every chunk map in the folder up front.
  */
-async function* filePlaintext(userKey: Buffer, nodeId: string): AsyncGenerator<Buffer> {
+async function* fileBytes(nodeId: string): AsyncGenerator<Buffer> {
   const chunkMap = await getChunkMap(nodeId);
   if (chunkMap.length === 0) throw new NotFoundError('This file has no stored content.');
-  yield* streamPlaintext(userKey, chunkMap);
+  yield* streamBytes(chunkMap);
 }
 
 /** One write with backpressure. Without it a fast pool buffers the whole file in the socket. */
@@ -145,8 +138,6 @@ downloadRouter.get('/folder/:nodeId', async (req, res, next) => {
     const files = await collectFolderFiles(req.authUser!.id, folder);
     if (files.length === 0) throw new ConflictError("There's nothing in this folder to download.");
 
-    const userKey = await dataKeyFor(req.authUser!.id);
-
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', contentDisposition('attachment', `${folder.name}.zip`));
     res.setHeader('Cache-Control', 'private, no-store');
@@ -159,7 +150,7 @@ downloadRouter.get('/folder/:nodeId', async (req, res, next) => {
       await zip.addFile({
         path: file.path,
         modifiedAt: file.node.updatedAt,
-        content: filePlaintext(userKey, file.node.id),
+        content: fileBytes(file.node.id),
       });
     }
     await zip.finish();
@@ -245,9 +236,8 @@ downloadRouter.get('/:nodeId', async (req, res, next) => {
       res.setHeader('Content-Security-Policy', "default-src 'none'; img-src data: blob:; sandbox");
     }
 
-    const userKey = await dataKeyFor(req.authUser!.id);
-    for await (const plaintext of streamPlaintext(userKey, chunkMap)) {
-      await writeWithBackpressure(res, plaintext);
+    for await (const bytes of streamBytes(chunkMap)) {
+      await writeWithBackpressure(res, bytes);
     }
     res.end();
   } catch (err) {

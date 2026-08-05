@@ -104,13 +104,6 @@ export default function MemberDetail() {
   const [transferSubmitting, setTransferSubmitting] = useState(false);
   const [transferError, setTransferError] = useState<string | null>(null);
   const [transferReport, setTransferReport] = useState<TreeTransfer | null>(null);
-  const [transferToUserId, setTransferToUserId] = useState<string | null>(null);
-  // Null once nothing is left to re-key, or when there was never anything to (an empty tree needs no
-  // background pass). While set, the dialog shows progress instead of the completion report — the
-  // ownership move already happened, but a transferred file isn't really usable by its new owner until
-  // its ciphertext catches up (Architecture.md §6 "Per-user data keys").
-  const [rekeyRemaining, setRekeyRemaining] = useState<number | null>(null);
-  const [rekeyError, setRekeyError] = useState<string | null>(null);
 
   // The fetch lives inside the effect and refreshes are requested by bumping `reloadToken`, so no
   // setState is ever called synchronously in the effect body (react-hooks/set-state-in-effect).
@@ -354,12 +347,6 @@ export default function MemberDetail() {
     try {
       const report = await membersApi.transferMemberTree(member.id, toUserId);
       setTransferReport(report);
-      setTransferToUserId(toUserId);
-      // Ownership already moved; if there's a background re-key, the dialog shows its progress before
-      // showing the completion report below — a transferred file isn't really theirs to open yet until
-      // the ciphertext catches up (Architecture.md §6 "Per-user data keys").
-      setRekeyRemaining(report.rekeyJobId ? Infinity : null);
-      setRekeyError(null);
     } catch (err) {
       setTransferError(errorMessage(err));
     } finally {
@@ -367,46 +354,9 @@ export default function MemberDetail() {
     }
   }
 
-  // Polls the re-key job every couple of seconds while the transfer dialog has one in flight. Stops the
-  // moment it's done (remaining reaches 0), fails, or the dialog is closed/unmounted.
-  useEffect(() => {
-    if (!member || !transferReport?.rekeyJobId || !transferToUserId) return;
-    if (rekeyRemaining === null || rekeyRemaining === 0) return;
-
-    let cancelled = false;
-    const jobId = transferReport.rekeyJobId;
-    const fromUserId = member.id;
-    const toUserId = transferToUserId;
-
-    async function poll() {
-      try {
-        const progress = await membersApi.getTransferRekeyProgress(fromUserId, jobId, toUserId);
-        if (cancelled) return;
-        if (progress.status === 'failed') {
-          setRekeyError(progress.error ?? 'Re-keying the transferred files failed.');
-          return;
-        }
-        setRekeyRemaining(progress.remaining);
-      } catch {
-        // A transient read failure here isn't worth surfacing over the transfer itself — the next tick
-        // just tries again.
-      }
-    }
-
-    void poll();
-    const interval = setInterval(poll, 2000);
-    return () => {
-      cancelled = true;
-      clearInterval(interval);
-    };
-  }, [member, transferReport, transferToUserId, rekeyRemaining]);
-
   function handleTransferDone() {
     setTransferOpen(false);
     setTransferReport(null);
-    setTransferToUserId(null);
-    setRekeyRemaining(null);
-    setRekeyError(null);
     // Both members' figures moved, so the whole roster is re-read rather than one row patched.
     reload();
   }
@@ -576,8 +526,6 @@ export default function MemberDetail() {
             submitting={transferSubmitting}
             serverError={transferError}
             report={transferReport}
-            rekeyRemaining={rekeyRemaining}
-            rekeyError={rekeyError}
             onConfirm={handleConfirmTransfer}
             onDone={handleTransferDone}
             onCancel={() => {

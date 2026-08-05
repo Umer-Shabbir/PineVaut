@@ -45,14 +45,15 @@ vi.mock('@/drive/client', () => ({
 const { db, pool } = await import('@/db');
 const { chunkLocations, chunks, googleAccounts, nodes, spaces, user, users } = await import('@/db/schema');
 const { auth } = await import('@/auth');
-const { sealedSizeOf } = await import('@/lib/chunkCrypto');
 const { sealSecret } = await import('@/lib/crypto');
 const { ConflictError } = await import('@/lib/errors');
 const { removeTestOwner } = await import('@/lib/testFixtures');
 const membersService = await import('@/services/members');
 
 const PLAINTEXT_BYTES = 4096;
-const STORED_BYTES = sealedSizeOf(PLAINTEXT_BYTES);
+// A chunk is stored exactly as received (no encryption), so what a copy costs on Drive is its plaintext
+// length — there is no auth-tag overhead to add on.
+const STORED_BYTES = PLAINTEXT_BYTES;
 const ONE_GIB = 1024 ** 3;
 
 /** The admin doing the removing, plus the two members it must tell apart. */
@@ -118,7 +119,6 @@ async function addStoredFile(ownerUserId: string, accountIds: string[]): Promise
       nodeId: node.id,
       index: 0,
       sizeBytes: PLAINTEXT_BYTES,
-      nonce: Buffer.alloc(12).toString('base64'),
       checksum: 'b'.repeat(64),
     })
     .returning({ id: chunks.id });
@@ -468,17 +468,13 @@ describe('reissueMemberInvite', () => {
   });
 });
 
-// ── transferMemberTree — the bug an app-wide audit found ──────────────────────────────────────────
+// ── transferMemberTree — ownership moves completely and immediately ─────────────────────────────────
 //
-// Per-member data keys (ARCHITECTURE.md §6) mean this function can no longer just flip
-// `owner_user_id`: a chunk's ciphertext stays sealed under the *departing* member's key, and the
-// recipient's own key can never open it. The fix stamps every moved node with
-// `pending_rekey_from_user_id` and queues a background job (`src/jobs/memberTreeRekey.ts`) to catch the
-// ciphertext up — this only covers that the ownership-and-marker half is correct; the actual re-key
-// crypto is covered separately in `storage.test.ts`'s "rekeyMemberTree" suite, where a real sealed
-// chunk and a real Drive mock are already set up.
-describe('transferMemberTree — ownership moves, and the ciphertext is marked to catch up', () => {
-  it('stamps every moved node so the recipient cannot read it until the background job runs', async () => {
+// Files are not encrypted (decided with the user, 2026-08-05), so there is no per-member key for a
+// chunk's bytes to stay sealed under — flipping `owner_user_id` is the whole transfer, with nothing
+// left to catch up in the background afterwards.
+describe('transferMemberTree — ownership moves completely, with nothing left to catch up', () => {
+  it('moves ownership synchronously, with no background job', async () => {
     const fromId = (await signUp('transfer-from', 'Handing Over')).id;
     const toId = (await signUp('transfer-to', 'Receiving')).id;
     adHocIds.push(fromId, toId);
@@ -487,26 +483,14 @@ describe('transferMemberTree — ownership moves, and the ciphertext is marked t
     const report = await membersService.transferMemberTree(fromId, toId);
 
     expect(report.files).toBe(1);
-    expect(report.rekeyJobId).not.toBeNull();
 
-    // Ownership is real and immediate...
-    const [node] = await db
-      .select({ ownerUserId: nodes.ownerUserId, pendingRekeyFromUserId: nodes.pendingRekeyFromUserId })
-      .from(nodes)
-      .where(eq(nodes.id, nodeId));
+    const [node] = await db.select({ ownerUserId: nodes.ownerUserId }).from(nodes).where(eq(nodes.id, nodeId));
     expect(node.ownerUserId).toBe(toId);
-    // ...but the marker says its bytes are not actually theirs to open yet — this is the fact the
-    // original bug silently dropped.
-    expect(node.pendingRekeyFromUserId).toBe(fromId);
-
-    // The re-key job was queued, not run inline (golden rule §2 #7) — `enqueue` is mocked in this file,
-    // so nothing about the ciphertext actually changes here; that path is `storage.test.ts`'s job.
-    expect(enqueue).toHaveBeenCalledWith('member-tree-rekey', expect.objectContaining({ fromUserId: fromId, toUserId: toId }));
 
     await db.delete(nodes).where(eq(nodes.id, nodeId));
   });
 
-  it('queues no job and reports no job id for an empty tree', async () => {
+  it('reports zero files for an empty tree', async () => {
     const fromId = (await signUp('transfer-empty-from', 'Nothing To Give')).id;
     const toId = (await signUp('transfer-empty-to', 'Receiving Nothing')).id;
     adHocIds.push(fromId, toId);
@@ -514,7 +498,5 @@ describe('transferMemberTree — ownership moves, and the ciphertext is marked t
     const report = await membersService.transferMemberTree(fromId, toId);
 
     expect(report.files).toBe(0);
-    expect(report.rekeyJobId).toBeNull();
-    expect(enqueue).not.toHaveBeenCalledWith('member-tree-rekey', expect.anything());
   });
 });

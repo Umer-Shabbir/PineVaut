@@ -1,11 +1,10 @@
-// The metadata backup (ARCHITECTURE.md §6 "Backing up the other half of the key", §9 "Restoring from a
-// metadata backup").
+// The metadata backup (ARCHITECTURE.md §6 "Backing up the chunk map", §9 "Restoring from a metadata
+// backup").
 //
-// **The gap this closes, in ARCHITECTURE.md §6's own words:** "Losing the Neon database loses every
-// file, even with `MASTER_ENCRYPTION_KEY` safely backed up. The ciphertext on the pooled Drives is not
-// recoverable without the rows." Each chunk's IV lives in `chunks.nonce` and its HKDF salt is the chunk's
-// own id, so the index is as irreplaceable as the key — and until this existed, the entire strategy for
-// it was a sentence in §9 telling a human to back the database up.
+// **The gap this closes.** Losing the Neon database loses every file: a chunk on Drive is an opaque blob
+// under an opaque file id, and only `chunk_locations`/`chunks` say which blob belongs to which file, in
+// which order, and what its checksum should be. Until this existed, the entire strategy for that was a
+// sentence in §9 telling a human to back the database up.
 //
 // So: a sealed, versioned dump of the tables a vault cannot be rebuilt without, downloadable by an admin
 // at any time and — only if the admin turns it on — kept in the pool itself
@@ -14,10 +13,10 @@
 //
 // **What is deliberately *not* in the dump: credentials.** No `account` rows (that is where Better Auth
 // keeps password hashes), no sessions, no verification tokens. A restore therefore brings back the whole
-// file tree, every chunk's key material-free metadata and the pool's wiring, and *not* anybody's login —
-// the admin is re-seeded from the environment (`pnpm db:seed`) and members are re-invited
-// (src/services/invites.ts). That is a smaller thing to lose than the files, and it keeps the dump from
-// being a password-hash archive that has to be treated as a credential store.
+// file tree and the pool's wiring, and *not* anybody's login — the admin is re-seeded from the
+// environment (`pnpm db:seed`) and members are re-invited (src/services/invites.ts). That is a smaller
+// thing to lose than the files, and it keeps the dump from being a password-hash archive that has to be
+// treated as a credential store.
 //
 // Also excluded, as history rather than index: `jobs`, `activity_log`, `maintenance_runs`, and pg-boss's
 // own schema. None of them is needed to read a file back, and all of them grow.

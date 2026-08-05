@@ -56,23 +56,21 @@ vi.mock('@/jobs/queue', () => ({
 
 const { db, pool } = await import('@/db');
 const { chunkLocations, chunks, googleAccounts, nodes, user, users } = await import('@/db/schema');
-const { sealChunk, sealedSizeOf } = await import('@/lib/chunkCrypto');
+const { checksumOf } = await import('@/lib/chunking');
 const { sealSecret } = await import('@/lib/crypto');
 const { assertPoolIsolated, reapStrayTestFixtures, removeTestOwner } = await import('@/lib/testFixtures');
 const integrity = await import('@/services/integrity');
 const spacesService = await import('@/services/spaces');
 const storage = await import('@/services/storage');
-const { dataKeyFor, generateSealedDataKey } = await import('@/services/userKeys');
 
 const ownerId = `test-${randomUUID()}`;
 const PLAINTEXT_BYTES = 2048;
-const STORED_BYTES = sealedSizeOf(PLAINTEXT_BYTES);
+const STORED_BYTES = PLAINTEXT_BYTES;
 const ONE_GIB = 1024 ** 3;
 
 let spaceId = '';
 let accountA = '';
 let accountB = '';
-let ownerKey: Buffer;
 
 async function addAccount(status: 'active' | 'revoked' | 'error' = 'active'): Promise<string> {
   const [row] = await db
@@ -108,7 +106,6 @@ async function addFileWithChunk(accountIds: string[]): Promise<{ nodeId: string;
       nodeId: node.id,
       index: 0,
       sizeBytes: PLAINTEXT_BYTES,
-      nonce: Buffer.alloc(12).toString('base64'),
       checksum: 'd'.repeat(64),
     })
     .returning({ id: chunks.id });
@@ -122,11 +119,11 @@ async function addFileWithChunk(accountIds: string[]): Promise<{ nodeId: string;
 }
 
 /**
- * A file whose chunk is **really sealed**, so `openChunk` can succeed or fail for the right reasons — the
- * fixture above uses a placeholder checksum, which is fine for a presence check and useless for a deep one.
- * Returns the blob so the mocked Drive can serve it back.
+ * A file whose chunk carries a **real checksum** of real bytes, so {@link verifyChunkChecksum} can
+ * succeed or fail for the right reasons — the fixture above uses a placeholder checksum, which is fine
+ * for a presence check and useless for a deep one. Returns the blob so the mocked Drive can serve it back.
  */
-async function addSealedFile(
+async function addCheckedFile(
   accountIds: string[],
 ): Promise<{ chunkId: string; blob: Buffer; remotePaths: Record<string, string> }> {
   const [node] = await db
@@ -134,25 +131,23 @@ async function addSealedFile(
     .values({
       spaceId,
       ownerUserId: ownerId,
-      name: `sealed-${randomUUID()}.bin`,
+      name: `checked-${randomUUID()}.bin`,
       type: 'file',
       sizeBytes: PLAINTEXT_BYTES,
       state: 'ready',
     })
     .returning({ id: nodes.id });
 
-  // The chunk id is minted first because it is an *input* to the encryption (the HKDF salt), exactly as
-  // src/jobs/uploadProcessor.ts does it.
   const chunkId = randomUUID();
-  const sealed = sealChunk(ownerKey, chunkId, Buffer.alloc(PLAINTEXT_BYTES, 7));
+  const blob = Buffer.alloc(PLAINTEXT_BYTES, 7);
+  const checksum = checksumOf(blob);
 
   await db.insert(chunks).values({
     id: chunkId,
     nodeId: node.id,
     index: 0,
-    sizeBytes: sealed.sizeBytes,
-    nonce: sealed.nonce,
-    checksum: sealed.checksum,
+    sizeBytes: blob.length,
+    checksum,
   });
 
   const remotePaths: Record<string, string> = {};
@@ -162,7 +157,7 @@ async function addSealedFile(
     await db.insert(chunkLocations).values({ chunkId, googleAccountId: accountId, remotePath });
   }
 
-  return { chunkId, blob: sealed.blob, remotePaths };
+  return { chunkId, blob, remotePaths };
 }
 
 beforeAll(async () => {
@@ -177,11 +172,10 @@ beforeAll(async () => {
     email: `${ownerId}@pinevault.test`,
     emailVerified: false,
   });
-  await db.insert(users).values({ id: ownerId, role: 'member', quotaBytes: ONE_GIB, dataKeySealed: generateSealedDataKey() });
+  await db.insert(users).values({ id: ownerId, role: 'member', quotaBytes: ONE_GIB });
   spaceId = (await spacesService.ensureStarterSpace(ownerId)).id;
   accountA = await addAccount();
   accountB = await addAccount();
-  ownerKey = await dataKeyFor(ownerId);
 });
 
 afterAll(async () => {
@@ -218,7 +212,7 @@ describe('integrity scan — a copy that is provably gone', () => {
     expect((await storage.findUnderReplicatedChunks()).map((c) => c.chunkId)).toContain(chunkId);
   });
 
-  it('credits the Drive back the ciphertext length, not the plaintext length', async () => {
+  it('credits the Drive back the same length it was charged', async () => {
     await addFileWithChunk([accountA, accountB]);
     await db.update(googleAccounts).set({ usedBytes: STORED_BYTES * 4 }).where(eq(googleAccounts.id, accountA));
     checkChunkPresence.mockImplementation(async (session: { accountId: string }) =>
@@ -227,7 +221,7 @@ describe('integrity scan — a copy that is provably gone', () => {
 
     await integrity.verifyStoredCopies();
 
-    // Crediting the plaintext figure is the small, cumulative, worst-kind-of drift ARCHITECTURE.md §4
+    // Crediting a different figure is the small, cumulative, worst-kind-of drift ARCHITECTURE.md §4
     // warns about on delete, and what it corrupts is the allocator's idea of free space.
     const [row] = await db
       .select({ usedBytes: googleAccounts.usedBytes })
@@ -334,14 +328,14 @@ describe('integrity scan — rotation across passes', () => {
 
 // ── Deep verify: existence is not integrity (ARCHITECTURE.md §8) ──────────────
 //
-// The presence check above can only ever prove a copy is *there*. A copy that is present and unopenable —
-// a truncated upload, a flipped byte, a row whose nonce no longer matches its blob — reports as perfect
-// redundancy everywhere in the product, because nothing had ever decrypted a stored chunk outside a
+// The presence check above can only ever prove a copy is *there*. A copy that is present and unreadable —
+// a truncated upload, a flipped byte, a row whose checksum no longer matches its blob — reports as perfect
+// redundancy everywhere in the product, because nothing had ever read a stored chunk back outside a
 // member's own download. These tests are about the one thing that changes that, and about the single
 // condition under which it is allowed to delete a copy.
 describe('deep verify — reading the bytes back', () => {
   it('proves a copy opens, and records that it did', async () => {
-    const { chunkId, blob } = await addSealedFile([accountA, accountB]);
+    const { chunkId, blob } = await addCheckedFile([accountA, accountB]);
     downloadChunk.mockResolvedValue(blob);
 
     const report = await integrity.deepVerifyChunks(1);
@@ -357,12 +351,12 @@ describe('deep verify — reading the bytes back', () => {
   });
 
   it('removes a copy that will not open, but only because another one did', async () => {
-    const { chunkId, blob, remotePaths } = await addSealedFile([accountA, accountB]);
+    const { chunkId, blob, remotePaths } = await addCheckedFile([accountA, accountB]);
     await db.update(googleAccounts).set({ usedBytes: STORED_BYTES * 3 }).where(eq(googleAccounts.id, accountA));
 
-    // A's blob comes back with a flipped byte, B's is intact. Because B opened against *this row's* nonce,
-    // checksum and key, the row is proven right and A's bytes proven wrong — which is the whole condition
-    // for removing anything here.
+    // A's blob comes back with a flipped byte, B's is intact. Because B matched *this row's* checksum, the
+    // row is proven right and A's bytes proven wrong — which is the whole condition for removing anything
+    // here.
     const corrupted = Buffer.from(blob);
     corrupted[corrupted.length - 1] ^= 0xff;
     downloadChunk.mockImplementation(async (session: { accountId: string }) =>
@@ -380,8 +374,8 @@ describe('deep verify — reading the bytes back', () => {
       .where(eq(chunkLocations.chunkId, chunkId));
     expect(holders.map((h) => h.googleAccountId)).toEqual([accountB]);
 
-    // The junk blob is deleted at Google and the Drive credited the ciphertext length back, exactly as a
-    // missing copy is (ARCHITECTURE.md §4 — crediting the plaintext figure is the cumulative drift).
+    // The junk blob is deleted at Google and the Drive credited the same length back, exactly as a
+    // missing copy is (ARCHITECTURE.md §4 — crediting a different figure is the cumulative drift).
     expect(deleteChunk).toHaveBeenCalledTimes(1);
     expect(deleteChunk.mock.calls[0][1]).toBe(remotePaths[accountA]);
     const [account] = await db
@@ -395,7 +389,7 @@ describe('deep verify — reading the bytes back', () => {
   });
 
   it('touches nothing when no copy opens, and says so', async () => {
-    const { chunkId, blob } = await addSealedFile([accountA, accountB]);
+    const { chunkId, blob } = await addCheckedFile([accountA, accountB]);
     const corrupted = Buffer.from(blob);
     corrupted[0] ^= 0xff;
     downloadChunk.mockResolvedValue(corrupted);
@@ -411,7 +405,7 @@ describe('deep verify — reading the bytes back', () => {
   });
 
   it('treats a Drive it cannot reach as no answer, and leaves the cursor where it was', async () => {
-    const { chunkId } = await addSealedFile([accountA]);
+    const { chunkId } = await addCheckedFile([accountA]);
     downloadChunk.mockRejectedValue(new Error('network went away'));
 
     const report = await integrity.deepVerifyChunks(1);
@@ -425,7 +419,7 @@ describe('deep verify — reading the bytes back', () => {
   });
 
   it('does not ask Google anything when the sample size is zero', async () => {
-    await addSealedFile([accountA, accountB]);
+    await addCheckedFile([accountA, accountB]);
 
     const report = await integrity.deepVerifyChunks(0);
 
@@ -436,9 +430,9 @@ describe('deep verify — reading the bytes back', () => {
   });
 
   it('reaches for a chunk it has never checked before one it has', async () => {
-    const first = await addSealedFile([accountA]);
+    const first = await addCheckedFile([accountA]);
     await db.update(chunks).set({ verifiedAt: new Date() }).where(eq(chunks.id, first.chunkId));
-    const second = await addSealedFile([accountA]);
+    const second = await addCheckedFile([accountA]);
     downloadChunk.mockImplementation(async () => second.blob);
 
     await integrity.deepVerifyChunks(1);

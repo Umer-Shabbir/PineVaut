@@ -1,5 +1,5 @@
 // Covers `GET /api/download/:nodeId` — golden rule §2 #4 at the one route where getting it wrong hands
-// somebody else's decrypted file to whoever asks. `AGENTS.md` §12 puts authorization checks first on the
+// somebody else's file to whoever asks. `AGENTS.md` §12 puts authorization checks first on the
 // list of dangerous places, and `BUILD_PLAN.md` names the absence of this test as "the IDOR the golden
 // rule exists to prevent".
 //
@@ -8,9 +8,8 @@
 // the route forgets to ask it. So this mounts the real router behind the real session middleware and the
 // real error handler, on an ephemeral port, and closes it again in `afterAll` (golden rule §2 #2).
 //
-// The Drive client is mocked — the bytes are sealed for real, under the file owner's own real data key
-// (ARCHITECTURE.md §6 "Per-user data keys"), and the mock stands in only for the round trip to Google
-// (AGENTS.md §11).
+// The Drive client is mocked — the chunks are real bytes with real checksums, and the mock stands in
+// only for the round trip to Google (AGENTS.md §11).
 import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
@@ -53,12 +52,11 @@ vi.mock('@/jobs/queue', () => ({
 const { db, pool } = await import('@/db');
 const { chunkLocations, chunks, googleAccounts, nodes, spaces } = await import('@/db/schema');
 const { auth } = await import('@/auth');
-const { sealChunk } = await import('@/lib/chunkCrypto');
+const { checksumOf } = await import('@/lib/chunking');
 const { sealSecret } = await import('@/lib/crypto');
 const { errorHandler } = await import('@/lib/errors');
 const { downloadRouter } = await import('@/routes/download');
 const { removeTestOwner } = await import('@/lib/testFixtures');
-const { dataKeyFor } = await import('@/services/userKeys');
 
 const PASSWORD = 'a-password-for-the-download-test-1';
 /** Two chunks, so reassembly order is exercised rather than assumed. */
@@ -75,7 +73,7 @@ let accountId = '';
 let fileNodeId = '';
 let folderNodeId = '';
 let pendingNodeId = '';
-/** remote path → the sealed blob that lives there, so the mock answers per location. */
+/** remote path → the blob that lives there, so the mock answers per location. */
 const blobsByPath = new Map<string, Buffer>();
 
 async function signUpAndIn(label: string, name: string): Promise<{ id: string; cookie: string }> {
@@ -110,23 +108,19 @@ async function addNode(
   return row.id;
 }
 
-/** Seals the two chunks for real, under the file's real owner's own data key, and records where their
- * (single) copies live. */
-async function storeContent(nodeId: string, ownerUserId: string): Promise<void> {
-  const userKey = await dataKeyFor(ownerUserId);
+/** Writes the two chunks with real checksums, and records where their (single) copies live. */
+async function storeContent(nodeId: string): Promise<void> {
   for (const [index, plaintext] of PLAINTEXT.entries()) {
     const chunkId = randomUUID();
-    const sealed = sealChunk(userKey, chunkId, plaintext);
     const remotePath = `drive-file-${chunkId}`;
-    blobsByPath.set(remotePath, sealed.blob);
+    blobsByPath.set(remotePath, plaintext);
 
     await db.insert(chunks).values({
       id: chunkId,
       nodeId,
       index,
-      sizeBytes: sealed.sizeBytes,
-      nonce: sealed.nonce,
-      checksum: sealed.checksum,
+      sizeBytes: plaintext.length,
+      checksum: checksumOf(plaintext),
     });
     await db.insert(chunkLocations).values({ chunkId, googleAccountId: accountId, remotePath });
   }
@@ -163,7 +157,7 @@ beforeAll(async () => {
   accountId = account.id;
 
   fileNodeId = await addNode(ownerId);
-  await storeContent(fileNodeId, ownerId);
+  await storeContent(fileNodeId);
   folderNodeId = await addNode(ownerId, { type: 'folder' });
   pendingNodeId = await addNode(ownerId, { state: 'pending' });
 
@@ -231,7 +225,7 @@ describe('the authorization check', () => {
 });
 
 describe('the owner’s own download', () => {
-  it('streams the file back, decrypted and in order', async () => {
+  it('streams the file back in order', async () => {
     const response = await get(`/api/download/${fileNodeId}`, ownerCookie);
 
     expect(response.status).toBe(200);

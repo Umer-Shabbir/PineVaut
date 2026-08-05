@@ -11,8 +11,8 @@
 //
 // This is not a §2 #9 ("don't roll your own crypto") case — nothing here is a security primitive. CRC-32
 // is an integrity checksum the format mandates, not a defence against anything; the real integrity
-// guarantee is upstream, where every chunk is proved against its own SHA-256 and GCM tag before a byte
-// of it reaches this writer (`openChunk`, ARCHITECTURE.md §6).
+// guarantee is upstream, where every chunk is proved against its own SHA-256 before a byte of it reaches
+// this writer (`verifyChunkChecksum`, ARCHITECTURE.md §6).
 //
 // **The one design decision that matters: data descriptors.** A local file header wants the CRC and the
 // sizes *before* the bytes, which a streaming writer cannot know — it would have to buffer each file

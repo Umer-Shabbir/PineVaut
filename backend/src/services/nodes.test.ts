@@ -10,7 +10,6 @@ import { activityLog, nodes, spaces, user, users } from '@/db/schema';
 import { ConflictError, NotFoundError } from '@/lib/errors';
 import * as nodesService from '@/services/nodes';
 import { ensureStarterSpace } from '@/services/spaces';
-import { generateSealedDataKey } from '@/services/userKeys';
 
 const ownerAId = `test-${randomUUID()}`;
 const ownerBId = `test-${randomUUID()}`;
@@ -27,7 +26,7 @@ async function createTestUser(id: string): Promise<string> {
     email: `${id}@pinevault.test`,
     emailVerified: false,
   });
-  await db.insert(users).values({ id, role: 'member', quotaBytes: 1_000_000, dataKeySealed: generateSealedDataKey() });
+  await db.insert(users).values({ id, role: 'member', quotaBytes: 1_000_000 });
   const space = await ensureStarterSpace(id);
   return space.id;
 }

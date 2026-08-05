@@ -79,7 +79,6 @@ const { assertPoolIsolated, reapStrayTestFixtures, removeTestOwner } = await imp
 const { RESTORE_DRILL_TASK } = await import('@/services/maintenance');
 const drill = await import('@/services/restoreDrill');
 const spacesService = await import('@/services/spaces');
-const { generateSealedDataKey } = await import('@/services/userKeys');
 
 const adminId = `test-${randomUUID()}`;
 const ONE_GIB = 1024 ** 3;
@@ -113,7 +112,7 @@ beforeAll(async () => {
     email: `${adminId}@pinevault.test`,
     emailVerified: false,
   });
-  await db.insert(users).values({ id: adminId, role: 'admin', quotaBytes: ONE_GIB, dataKeySealed: generateSealedDataKey() });
+  await db.insert(users).values({ id: adminId, role: 'admin', quotaBytes: ONE_GIB });
   await spacesService.ensureStarterSpace(adminId);
 });
 
@@ -238,7 +237,7 @@ describe('runRestoreDrill', () => {
 
   it('is honest when a stored copy comes back damaged', async () => {
     while (accountIds.length < 2) await addAccount();
-    // Corrupt whatever is read back. `openChunk` refuses on the auth tag or the checksum, which is exactly
+    // Corrupt whatever is read back. `verifyChunkChecksum` refuses on the mismatch, which is exactly
     // what a real download does — so the drill has to report a failure rather than a pass.
     downloadChunk.mockImplementation(async (_session: unknown, fileId: string) => {
       const blob = files.get(fileId);

@@ -57,7 +57,6 @@ const { NotFoundError } = await import('@/lib/errors');
 const { signLinkState } = await import('@/lib/oauthState');
 const accountLinks = await import('@/services/accountLinks');
 const { reapStrayTestFixtures, removeTestOwner } = await import('@/lib/testFixtures');
-const { generateSealedDataKey } = await import('@/services/userKeys');
 
 const adminId = `test-${randomUUID()}`;
 const ownerId = `test-${randomUUID()}`;
@@ -72,7 +71,7 @@ function stateFrom(authUrl: string): string {
 
 async function insertUser(id: string, name: string, role: 'admin' | 'member'): Promise<void> {
   await db.insert(user).values({ id, name, email: `${id}@pinevault.test`, emailVerified: false });
-  await db.insert(users).values({ id, role, quotaBytes: ONE_GIB, dataKeySealed: generateSealedDataKey() });
+  await db.insert(users).values({ id, role, quotaBytes: ONE_GIB });
 }
 
 /** A full grant: offline access, and the Drive scope actually ticked. */

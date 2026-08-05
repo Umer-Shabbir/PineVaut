@@ -11,7 +11,6 @@ import { db } from '@/db';
 import { user, session, account, verification, users } from '@/db/schema';
 import { getSetting, SETTING_DEFINITIONS } from '@/services/settings';
 import { ensureStarterSpace } from '@/services/spaces';
-import { generateSealedDataKey } from '@/services/userKeys';
 
 /**
  * What a member who signs themselves up starts with (DESIGN.md §8, decided 2026-07-27 — no longer the
@@ -127,12 +126,7 @@ export const auth = betterAuth({
           const quotaBytes = await getSetting('defaultMemberQuotaBytes').catch(
             () => DEFAULT_MEMBER_QUOTA_BYTES,
           );
-          // Generated once, here, for every `users` row there is (self-signup and admin-created alike —
-          // `createMember` in src/services/members.ts relies on this same hook rather than minting its
-          // own). It is never regenerated: this member's files will derive every chunk key from it for as
-          // long as they are in the household (src/lib/chunkCrypto.ts, ARCHITECTURE.md §6).
-          const dataKeySealed = generateSealedDataKey();
-          await db.insert(users).values({ id: createdUser.id, role: 'member', quotaBytes, dataKeySealed });
+          await db.insert(users).values({ id: createdUser.id, role: 'member', quotaBytes });
           await ensureStarterSpace(createdUser.id);
         },
       },

@@ -36,7 +36,6 @@ vi.mock('@/jobs/queue', () => ({
 
 const { db, pool } = await import('@/db');
 const { chunkLocations, chunks, googleAccounts, nodes, user, users } = await import('@/db/schema');
-const { sealedSizeOf } = await import('@/lib/chunkCrypto');
 const { sealSecret } = await import('@/lib/crypto');
 const { ConflictError } = await import('@/lib/errors');
 const { assertPoolIsolated, reapStrayTestFixtures, removeTestOwner } = await import(
@@ -45,11 +44,10 @@ const { assertPoolIsolated, reapStrayTestFixtures, removeTestOwner } = await imp
 const accountsService = await import('@/services/accounts');
 const storage = await import('@/services/storage');
 const spacesService = await import('@/services/spaces');
-const { generateSealedDataKey } = await import('@/services/userKeys');
 
 const ownerId = `test-${randomUUID()}`;
 const PLAINTEXT_BYTES = 4096;
-const STORED_BYTES = sealedSizeOf(PLAINTEXT_BYTES);
+const STORED_BYTES = PLAINTEXT_BYTES;
 const ONE_GIB = 1024 ** 3;
 
 let spaceId = '';
@@ -94,7 +92,6 @@ async function addStoredFile(accountIds: string[]): Promise<{ nodeId: string; ch
       nodeId: node.id,
       index: 0,
       sizeBytes: PLAINTEXT_BYTES,
-      nonce: Buffer.alloc(12).toString('base64'),
       checksum: 'a'.repeat(64),
     })
     .returning({ id: chunks.id });
@@ -124,7 +121,7 @@ beforeAll(async () => {
     email: `${ownerId}@pinevault.test`,
     emailVerified: false,
   });
-  await db.insert(users).values({ id: ownerId, role: 'admin', quotaBytes: ONE_GIB, dataKeySealed: generateSealedDataKey() });
+  await db.insert(users).values({ id: ownerId, role: 'admin', quotaBytes: ONE_GIB });
   spaceId = (await spacesService.ensureStarterSpace(ownerId)).id;
 
   accountA = await addAccount(ONE_GIB, STORED_BYTES);

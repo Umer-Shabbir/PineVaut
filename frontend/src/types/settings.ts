@@ -59,15 +59,13 @@ export interface MaintenanceTaskStatus {
 }
 
 /**
- * Master-key rotation progress. File-chunk keys never rotate at all (each member's own data key is
- * generated once at signup) — this is only ever about the two kinds of secret still sealed under the
- * master key: a pooled Drive's OAuth tokens, and a member's own sealed data key.
+ * Master-key rotation progress. File content is not encrypted at all — this is only ever about the one
+ * kind of secret still sealed under the master key: a pooled Drive's OAuth tokens.
  */
 export interface KeyRotationStatus {
   /** A label, never key material. */
   activeKeyId: string;
   accountsOnOldKeys: number;
-  userKeysOnOldKeys: number;
   inProgress: boolean;
 }
 

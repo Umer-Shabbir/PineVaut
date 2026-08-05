@@ -1986,16 +1986,18 @@ progress in pieces remaining and says plainly that nothing is unreadable while i
 runs, and that the previous key must stay configured until it reaches zero. Show
 the key *labels* only. Never a key, never anything derived from one.
 
-**The Recovery file card** (added 2026-07-28, `DESIGN.md` §4.7). The files on the
-pooled Drives are encrypted, and the only record of how to read them back is this
-app's database — so losing it loses every file even if the master key is safe.
-This card says that in the numbers an admin recognises (how many files, pieces and
-copies are at stake), and gives them one file to download and keep beside the key.
-Its pill says where the file lives: "Download only" or "Kept in the pool". When
-pool copies are on, the card states both halves of that trade in a sentence each —
-the vault becomes rebuildable from the Drives and the key alone, *and* the key
-plus one Drive becomes enough to read everything. Never a key, never a label,
-never a byte of the file's contents on screen.
+**The Recovery file card** (added 2026-07-28, `DESIGN.md` §4.7; wording updated
+2026-08-05 when file encryption was removed, `ARCHITECTURE.md` §6). A chunk on the
+pooled Drives is an anonymous blob under an opaque file id, and the only record of
+which blob belongs to which file is this app's database — so losing it loses every
+file. This card says that in the numbers an admin recognises (how many files, pieces
+and copies are at stake), and gives them one file to download and keep beside the
+master key, since the recovery file itself is sealed under that key. Its pill says
+where the file lives: "Download only" or "Kept in the pool". When pool copies are
+on, the card states both halves of that trade in a sentence each — the vault
+becomes rebuildable from the Drives and the key alone, *and* the key plus one Drive
+becomes enough to read the backup. Never a key, never a label, never a byte of the
+file's contents on screen.
 
 **The Restore drill card** (added 2026-07-28, `ARCHITECTURE.md` §7). One paragraph
 saying what pressing it does to the real Drives — store a small test file of the

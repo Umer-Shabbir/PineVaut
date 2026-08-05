@@ -20,17 +20,16 @@
 //
 // **Two halves, because existence is not integrity** (`deepVerifyChunks`, below). Asking Google whether
 // a file is there is cheap enough to do over the whole pool continuously, and it cannot see a copy that
-// is present and *unopenable* — a truncated upload, a flipped byte, a row whose nonce no longer matches
-// its blob. So a small sample per pass is actually downloaded and put through `openChunk`, the same
-// function a member's download uses, which proves the auth tag and the plaintext checksum. That costs
-// real bandwidth, so it is sampled and admin-tunable where the presence half is not.
+// is present and *unreadable* — a truncated upload, a flipped byte, a row whose checksum no longer
+// matches its blob. So a small sample per pass is actually downloaded and checked against
+// `chunks.checksum`, the same check a member's download does. That costs real bandwidth, so it is
+// sampled and admin-tunable where the presence half is not.
 import { asc, eq, sql } from 'drizzle-orm';
 import { db } from '@/db';
-import { chunkLocations, chunks, googleAccounts, nodes } from '@/db/schema';
-import { openChunk, sealedSizeOf } from '@/lib/chunkCrypto';
+import { chunkLocations, chunks, googleAccounts } from '@/db/schema';
+import { verifyChunkChecksum } from '@/lib/chunking';
 import { openSecret } from '@/lib/crypto';
 import { getSetting } from '@/services/settings';
-import { dataKeyFor } from '@/services/userKeys';
 import * as drive from '@/drive/client';
 
 export interface IntegrityReport {
@@ -138,10 +137,9 @@ export async function verifyStoredCopies(limit = 25): Promise<IntegrityReport> {
       if (chunk) {
         await tx
           .update(googleAccounts)
-          // Ciphertext length, matching what `commitChunks` charged — `chunks.size_bytes` is plaintext,
-          // so the tag has to be added back on. Crediting the plaintext figure instead is the small,
-          // cumulative, worst-kind-of drift ARCHITECTURE.md §4 already warns about on delete.
-          .set({ usedBytes: sql`greatest(${googleAccounts.usedBytes} - ${sealedSizeOf(chunk.sizeBytes)}, 0)` })
+          // Matches what `commitChunks` charged — `chunks.size_bytes` directly, since a chunk is stored
+          // exactly as it was received.
+          .set({ usedBytes: sql`greatest(${googleAccounts.usedBytes} - ${chunk.sizeBytes}, 0)` })
           .where(eq(googleAccounts.id, candidate.accountId));
       }
     });
@@ -175,23 +173,22 @@ export interface DeepVerifyReport {
  * Reads a small sample of the pool back and proves it is still readable.
  *
  * **Why the presence check above is not enough, and why this exists.** `verifyStoredCopies` asks Google
- * whether a file is there. Existence is not integrity: a copy can be present and unopenable — a
- * truncated upload, a byte flipped somewhere between here and Google, a `chunks` row whose nonce no
- * longer belongs to the blob it names. Nothing in the product would notice, because every redundancy
- * figure counts rows in `chunk_locations` and no code path had ever decrypted a stored chunk outside a
- * member's own download. A household would find out when they tried to read a file, which is precisely
- * the moment it is too late to have wanted a second copy.
+ * whether a file is there. Existence is not integrity: a copy can be present and unreadable — a
+ * truncated upload, a byte flipped somewhere between here and Google. Nothing in the product would
+ * notice, because every redundancy figure counts rows in `chunk_locations` and no code path had ever
+ * read a stored chunk back outside a member's own download. A household would find out when they tried
+ * to read a file, which is precisely the moment it is too late to have wanted a second copy.
  *
- * `openChunk` is the whole check and it is deliberately the *same function a download uses*: GCM's auth
- * tag catches a modified or truncated blob, and the SHA-256 of the plaintext against `chunks.checksum`
- * catches the case where the right blob was opened against the wrong row (ARCHITECTURE.md §6). A
- * download that can't prove it has the original fails, so proving it here means a download would work.
+ * {@link verifyChunkChecksum} is the whole check and it is deliberately the *same function a download
+ * uses*: the SHA-256 of the bytes against `chunks.checksum` catches a modified or truncated blob
+ * (ARCHITECTURE.md §6). A download that can't prove it has the original fails, so proving it here means
+ * a download would work.
  *
- * **What it is allowed to change, and the one condition on it.** A copy that will not open is removed —
- * Drive file and location row — *only if another copy of the same chunk opened correctly during this
- * pass*. That condition is what makes the removal provable rather than a guess: the good copy opened
- * against this row's nonce, checksum and key, so the row is right and the blob is wrong. With no good
- * copy the honest answer is that either could be at fault, so nothing is touched and it is reported as
+ * **What it is allowed to change, and the one condition on it.** A copy that fails its check is removed —
+ * Drive file and location row — *only if another copy of the same chunk checked out during this pass*.
+ * That condition is what makes the removal provable rather than a guess: the good copy matched this
+ * row's checksum, so the row is right and the blob is wrong. With no good copy the honest answer is
+ * that either could be at fault, so nothing is touched and it is reported as
  * `damaged`. Removing the row is again the *detection* half only: `rebuild-scan` sees the chunk fall
  * below the replica count and writes a fresh copy from the good one (§7, "one mechanism for detection,
  * one for repair").
@@ -209,31 +206,14 @@ export async function deepVerifyChunks(limit?: number): Promise<DeepVerifyReport
   const candidates = await db
     .select({
       id: chunks.id,
-      nonce: chunks.nonce,
       checksum: chunks.checksum,
       sizeBytes: chunks.sizeBytes,
-      // Whose data key opens it — every chunk belongs to exactly one node and one owner
-      // (ARCHITECTURE.md §6 "Per-user data keys"), and this is a scan across the whole pool rather than
-      // one member's tree, so the owner has to travel with the row.
-      ownerUserId: nodes.ownerUserId,
     })
     .from(chunks)
-    .innerJoin(nodes, eq(nodes.id, chunks.nodeId))
     // Nulls first is the default for `asc` in Postgres — a chunk that has never been verified is what a
     // pass should reach for before re-checking one that has, and on a fresh pool that is all of them.
     .orderBy(asc(chunks.verifiedAt))
     .limit(sampleSize);
-
-  // One unseal per distinct owner in this batch, not per chunk — a sample is drawn from the whole pool
-  // and will usually repeat owners.
-  const userKeys = new Map<string, Buffer>();
-  async function keyForOwner(ownerUserId: string): Promise<Buffer> {
-    const cached = userKeys.get(ownerUserId);
-    if (cached) return cached;
-    const key = await dataKeyFor(ownerUserId);
-    userKeys.set(ownerUserId, key);
-    return key;
-  }
 
   for (const chunk of candidates) {
     const locations = await db
@@ -270,8 +250,7 @@ export async function deepVerifyChunks(limit?: number): Promise<DeepVerifyReport
       }
 
       try {
-        const userKey = await keyForOwner(chunk.ownerUserId);
-        openChunk(userKey, chunk.id, blob, chunk.nonce, chunk.checksum);
+        verifyChunkChecksum(blob, chunk.checksum);
         good += 1;
       } catch {
         bad.push({ id: location.id, accountId: location.accountId, remotePath: location.remotePath });
@@ -321,7 +300,7 @@ async function removeUnreadableCopy(
     await drive.deleteChunk(await driveSessionFor(copy.accountId), copy.remotePath);
     await db
       .update(googleAccounts)
-      .set({ usedBytes: sql`greatest(${googleAccounts.usedBytes} - ${sealedSizeOf(plaintextBytes)}, 0)` })
+      .set({ usedBytes: sql`greatest(${googleAccounts.usedBytes} - ${plaintextBytes}, 0)` })
       .where(eq(googleAccounts.id, copy.accountId));
   } catch {
     // The bytes are unreadable either way, so the row still has to go — leaving it would keep reporting
