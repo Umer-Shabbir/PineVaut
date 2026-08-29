@@ -9,9 +9,21 @@
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
-  box-shadow: var(--shadow-md);
+  box-shadow: var(--surface-highlight), var(--surface-border-subtle), var(--shadow-elevated);
   z-index: 45;
   overflow: hidden;
+  animation: pv-tray-enter var(--duration-standard) var(--ease-spring);
+}
+
+@keyframes pv-tray-enter {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 .pv-tray__header {

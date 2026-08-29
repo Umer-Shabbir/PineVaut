@@ -4,6 +4,9 @@
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
+  box-shadow: var(--surface-highlight), var(--surface-border-subtle), var(--shadow-sm);
+  transition: box-shadow var(--duration-standard) var(--ease-standard),
+    border-color var(--duration-standard) var(--ease-standard);
   /* No padding on the card itself: the footer row has to reach both edges, so the inset belongs to
      the head and body instead. */
   overflow: hidden;

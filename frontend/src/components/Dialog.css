@@ -2,11 +2,14 @@
   position: fixed;
   inset: 0;
   background: var(--scrim);
+  backdrop-filter: var(--backdrop-blur);
+  -webkit-backdrop-filter: var(--backdrop-blur);
   display: flex;
   align-items: center;
   justify-content: center;
   padding: var(--space-4);
   z-index: 60;
+  animation: pv-fade-in var(--duration-standard) var(--ease-standard);
 }
 
 .pv-dialog {
@@ -15,9 +18,27 @@
   max-height: calc(100vh - var(--space-8));
   overflow-y: auto;
   background: var(--surface);
-  border-radius: var(--radius-overlay);
-  box-shadow: var(--shadow-lg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-modal);
+  box-shadow: var(--surface-highlight), var(--surface-border-subtle), var(--shadow-elevated);
   padding: var(--space-6);
+  animation: pv-dialog-in var(--duration-standard) var(--ease-spring);
+}
+
+@keyframes pv-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes pv-dialog-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
 }
 
 .pv-dialog__title {

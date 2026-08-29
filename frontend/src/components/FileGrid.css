@@ -11,18 +11,26 @@
   padding: 0;
 }
 
-/* A tile is a card by the same rule every other panel follows: a 1px border, never a shadow
-   (DESIGN.md §6.4). */
+/* Luminous Vault: Composite elevation for grid tiles with smooth hover response. */
 .pv-file-grid__item {
   position: relative;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
-  transition: background-color var(--duration-fast) var(--ease-standard);
+  box-shadow: var(--surface-highlight), var(--surface-border-subtle), var(--shadow-sm);
+  transition: background-color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard),
+    transform var(--duration-fast) var(--ease-spring);
 }
 
 .pv-file-grid__item:hover {
   background: var(--raised);
+  box-shadow: var(--surface-highlight), var(--surface-border-subtle), var(--shadow-md);
+  transform: translateY(-1px);
+}
+
+.pv-file-grid__item:active {
+  transform: translateY(0);
 }
 
 .pv-file-grid__item--selected {

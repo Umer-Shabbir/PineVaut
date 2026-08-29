@@ -10,14 +10,21 @@
   line-height: 1;
   border: 1px solid transparent;
   cursor: pointer;
+  box-shadow: var(--shadow-xs);
   transition: background-color var(--duration-fast) var(--ease-standard),
     border-color var(--duration-fast) var(--ease-standard),
-    color var(--duration-fast) var(--ease-standard);
+    color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard),
+    transform var(--duration-fast) var(--ease-spring);
   white-space: nowrap;
 }
 
+.pv-button:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
 .pv-button--md {
-  height: 36px;
+  height: 38px;
   padding: 0 var(--space-4);
 }
 
@@ -39,18 +46,22 @@
 .pv-button:disabled {
   cursor: not-allowed;
   opacity: 0.5;
+  box-shadow: none;
 }
 
 /* primary */
 .pv-button--primary {
   background: var(--accent);
   color: var(--accent-on);
+  box-shadow: var(--surface-highlight), var(--shadow-xs);
 }
 .pv-button--primary:hover:not(:disabled) {
   background: var(--accent-hover);
+  box-shadow: var(--surface-highlight), var(--shadow-sm);
 }
 .pv-button--primary:active:not(:disabled) {
   background: var(--accent-pressed);
+  box-shadow: var(--shadow-xs);
 }
 
 /* secondary
@@ -63,18 +74,22 @@
   background: var(--pv-button-surface, var(--surface));
   color: var(--pv-button-label, var(--text));
   border-color: var(--pv-button-line, var(--border-strong));
+  box-shadow: var(--surface-highlight), var(--shadow-xs);
 }
 .pv-button--secondary:hover:not(:disabled) {
   background: var(--pv-button-surface-hover, var(--raised));
+  box-shadow: var(--surface-highlight), var(--shadow-sm);
 }
 .pv-button--secondary:active:not(:disabled) {
   background: var(--sunken);
+  box-shadow: none;
 }
 
 /* ghost */
 .pv-button--ghost {
   background: transparent;
   color: var(--text-secondary);
+  box-shadow: none;
 }
 .pv-button--ghost:hover:not(:disabled) {
   background: var(--raised);
@@ -88,12 +103,15 @@
 .pv-button--destructive {
   background: var(--danger);
   color: var(--danger-on);
+  box-shadow: var(--surface-highlight), var(--shadow-xs);
 }
 .pv-button--destructive:hover:not(:disabled) {
   filter: brightness(0.92);
+  box-shadow: var(--surface-highlight), var(--shadow-sm);
 }
 .pv-button--destructive:active:not(:disabled) {
   filter: brightness(0.85);
+  box-shadow: var(--shadow-xs);
 }
 
 .pv-button__spinner {

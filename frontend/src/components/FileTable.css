@@ -2,6 +2,7 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
   background: var(--surface);
+  box-shadow: var(--surface-highlight), var(--surface-border-subtle), var(--shadow-sm);
   overflow: hidden;
 }
 
@@ -117,11 +118,18 @@
   background: none;
   color: var(--text-secondary);
   cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard),
+    transform var(--duration-fast) var(--ease-spring);
 }
 
 .pv-file-table__action:hover {
   background: var(--sunken);
   color: var(--text);
+}
+
+.pv-file-table__action:active {
+  transform: scale(0.92);
 }
 
 .pv-file-table__action:focus-visible {

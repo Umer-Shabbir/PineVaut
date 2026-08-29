@@ -7,6 +7,10 @@
   display: flex;
   flex-direction: column;
   background: var(--bg);
+  /* Luminous Vault background */
+  backdrop-filter: var(--backdrop-blur);
+  -webkit-backdrop-filter: var(--backdrop-blur);
+  animation: pv-fade-in var(--duration-fast) var(--ease-standard);
 }
 
 .pv-preview__bar {
@@ -17,6 +21,7 @@
   padding: var(--space-3) var(--space-4);
   background: var(--surface);
   border-bottom: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
 }
 
 .pv-preview__meta {
@@ -64,6 +69,18 @@
   height: 100%;
   max-width: 1100px;
   min-height: 0;
+  animation: pv-stage-in var(--duration-standard) var(--ease-spring);
+}
+
+@keyframes pv-stage-in {
+  from {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
 }
 
 /* Stepping through a folder without closing. Absolutely positioned so the stage keeps the full width for
@@ -88,6 +105,7 @@
   max-height: 100%;
   object-fit: contain;
   border-radius: var(--radius-card);
+  box-shadow: var(--shadow-lg);
 }
 
 .pv-preview__frame {
@@ -96,6 +114,7 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
   background: var(--surface);
+  box-shadow: var(--shadow-lg);
 }
 
 /* Text and markdown are read, not viewed: they get a surface, a measure, and their own scroll. */
@@ -109,6 +128,7 @@
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
+  box-shadow: var(--surface-highlight), var(--surface-border-subtle), var(--shadow-elevated);
   color: var(--text);
   font-size: var(--text-base);
   line-height: var(--leading-body);
@@ -153,6 +173,7 @@
   border-radius: var(--radius-control);
   font-family: var(--font-mono);
   font-size: var(--text-sm);
+  box-shadow: inset 0 2px 4px rgba(0,0,0,0.02);
 }
 
 .pv-preview-md code {
@@ -196,6 +217,10 @@
   gap: var(--space-4);
   padding: var(--space-8);
   text-align: center;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-md);
 }
 
 .pv-preview__fallback-text {

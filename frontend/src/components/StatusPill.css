@@ -15,32 +15,30 @@
   flex-shrink: 0;
 }
 
+/* Luminous Vault: Status pills use their semantic tint for background but drop the heavy borders,
+   relying on tint + semantic text color for a cleaner read. */
+
 .pv-pill--success {
   background: var(--success-tint);
   color: var(--success);
-  border-color: var(--success);
 }
 
 .pv-pill--warning {
   background: var(--warning-tint);
   color: var(--warning);
-  border-color: var(--warning);
 }
 
 .pv-pill--danger {
   background: var(--danger-tint);
   color: var(--danger);
-  border-color: var(--danger);
 }
 
 .pv-pill--info {
   background: var(--info-tint);
   color: var(--info);
-  border-color: var(--info);
 }
 
 .pv-pill--neutral {
   background: var(--raised);
-  color: var(--text-muted);
-  border-color: var(--border);
+  color: var(--text-secondary);
 }

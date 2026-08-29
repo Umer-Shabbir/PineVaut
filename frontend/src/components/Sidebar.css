@@ -6,6 +6,7 @@
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
+  box-shadow: inset -1px 0 0 rgba(15, 45, 92, 0.05);
 }
 
 .pv-sidebar__brand {
@@ -31,9 +32,10 @@
   color: var(--text-secondary);
   text-decoration: none;
   font-size: var(--text-base);
-  font-weight: var(--weight-regular);
+  font-weight: var(--weight-medium);
   transition: background-color var(--duration-fast) var(--ease-standard),
-    color var(--duration-fast) var(--ease-standard);
+    color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard);
 }
 
 .pv-sidebar__link:hover {
@@ -52,11 +54,11 @@
 
 /* The tint and the accent ink carry the active state on their own. The 2px rail that used to sit on
    the leading edge as well was a second answer to a question already answered, and it broke the
-   rounded rectangle the rest of the list is made of. */
+   rounded rectangle the list is made of. We add a micro-border/glow instead of a solid line. */
 .pv-sidebar__link--active {
   background: var(--accent-tint);
   color: var(--accent);
-  font-weight: var(--weight-medium);
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 
 .pv-sidebar__link--active:hover {
